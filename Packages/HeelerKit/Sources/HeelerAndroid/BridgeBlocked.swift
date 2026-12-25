@@ -204,7 +204,7 @@ extension HeelerBridge {
                     kind: "review",
                     review: subject.reviewAnswers.map { ReviewSnapshot(question: $0.question, answer: $0.answer) }))
             case .claudeWorkspaceTrust, .codexWorkspaceTrust, .agyWorkspaceTrust, .devinWorkspaceTrust,
-                .droidWorkspaceTrust:
+                .droidWorkspaceTrust, .piWorkspaceTrust:
                 code(subject.workspacePath ?? "")
                 for line in dialog.body where line != subject.workspacePath {
                     if line == subject.workspaceRoot { code(line) } else { text(line) }
@@ -516,10 +516,10 @@ extension BlockedDialog {
         case .claudePlan, .devinPlan, .droidSpec, .droidSpecAutonomy, .droidSpecFeedback: "list.bullet"
         case .claudeQuestion, .claudeQuestionReview, .codexQuestion, .codexAsyncCollapsed, .codexAsyncQuestion,
             .ompQuestion, .ompQuestionReview, .grokQuestion, .openCodeQuestion, .agyQuestion, .devinQuestion,
-            .droidQuestion, .droidQuestionReview:
+            .droidQuestion, .droidQuestionReview, .piQuestion:
             "questionmark.circle"
         case .claudeWorkspaceTrust, .codexWorkspaceTrust, .agyWorkspaceTrust, .devinWorkspaceTrust,
-            .droidWorkspaceTrust:
+            .droidWorkspaceTrust, .piWorkspaceTrust:
             "folder"
         case .grokCancelTurn, .grokFork: "arrow.triangle.branch"
         case .ompApproval, .grokPermission, .openCodePermission, .devinPermission, .droidPermission:

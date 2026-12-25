@@ -18,7 +18,9 @@ extension HeelerBridge {
             items.append(TerminalListItem(workspace: workspace, showsHost: showsHost, nested: nested, console))
         }
         switch store.mode {
-        case .byWorkspace:
+        // All Terminals has no Android screen yet, so `modes` leaves it out
+        // and `list.mode` refuses it.
+        case .byWorkspace, .flat:
             for workspace in projection.workspaces(filteredHostIDs: hostFilter, searchQuery: query) {
                 add(workspace, showsHost: true, nested: false)
             }
@@ -31,7 +33,7 @@ extension HeelerBridge {
         }
         let snapshot = TerminalListSnapshot(
             mode: store.mode.rawValue,
-            modes: TerminalListPresentationMode.allCases.map { Mode(mode: $0.rawValue, title: $0.title) },
+            modes: Self.terminalListModes.map { Mode(mode: $0.rawValue, title: $0.title) },
             isFiltered: !hostFilter.isEmpty,
             hosts: machines.count > 1
                 ? machines.compactMap { machine in
@@ -49,7 +51,7 @@ extension HeelerBridge {
         switch command {
         case "list.mode":
             let mode = try BridgeWire.decode(ModeArgument.self, from: data).mode
-            guard let value = TerminalListPresentationMode(rawValue: mode) else {
+            guard let value = TerminalListPresentationMode(rawValue: mode), Self.terminalListModes.contains(value) else {
                 throw BridgeError.badArguments("mode must be byWorkspace or byHost")
             }
             store.select(value)
@@ -70,6 +72,8 @@ extension HeelerBridge {
         }
         return done()
     }
+
+    private static let terminalListModes = TerminalListPresentationMode.allCases.filter { $0 != .flat }
 
     // MARK: Wire types
 
