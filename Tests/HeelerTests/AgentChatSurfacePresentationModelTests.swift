@@ -22,9 +22,15 @@ struct AgentChatSurfacePresentationModelTests {
         #expect(model.isPresentingModal(certRenewalPendingManualPaste: false))
         model.isShowingBackgroundWork = false
 
-        model.isShowingSwarm = true
+        model.openPanel = .swarm
+        model.isSwarmFullScreen = true
+        #expect(!model.isPresentingModal(certRenewalPendingManualPaste: false))
+
+        model.openPanel = .sideChat
+        #expect(!model.isPresentingModal(certRenewalPendingManualPaste: false))
+        model.isSideChatFullScreen = true
         #expect(model.isPresentingModal(certRenewalPendingManualPaste: false))
-        model.isShowingSwarm = false
+        model.openPanel = nil
 
         model.isShowingSteps = true
         #expect(model.isPresentingModal(certRenewalPendingManualPaste: false))

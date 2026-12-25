@@ -61,6 +61,7 @@ package final class TmuxConsoleProjection: ConsoleHostProjection {
     /// What this device keeps of the Host by server instance, and its Pins.
     private let memory: HerdrCoreHostMemory
     private let pins: PinnedAgentsStore
+    private let workspacePins: PinnedWorkspacesStore?
     private let onPathsResolved: @MainActor (TmuxPaths) -> Void
     private let onSeenMarksChanged: @MainActor (String, [String: HerdrCoreTurnState.Mark]) -> Void
     private let onLatencyChange: (@MainActor @Sendable () -> Void)?
@@ -119,6 +120,7 @@ package final class TmuxConsoleProjection: ConsoleHostProjection {
         session: TmuxHostSession,
         memory: HerdrCoreHostMemory,
         pins: PinnedAgentsStore,
+        workspacePins: PinnedWorkspacesStore? = nil,
         gitGate: GitExecGate,
         sendClock: BlockedCardClock = .live,
         onPathsResolved: @escaping @MainActor (TmuxPaths) -> Void,
@@ -130,6 +132,7 @@ package final class TmuxConsoleProjection: ConsoleHostProjection {
         self.session = session
         self.memory = memory
         self.pins = pins
+        self.workspacePins = workspacePins
         self.gitGate = gitGate
         self.sendClock = sendClock
         self.onPathsResolved = onPathsResolved
@@ -154,6 +157,10 @@ package final class TmuxConsoleProjection: ConsoleHostProjection {
             for await _ in session.latencyUpdates {
                 guard !Task.isCancelled, let self, !self.hasEnded else { return }
                 self.latency = session.currentLatency
+                HostLatencySampleStore.shared.record(
+                    session.currentLatency,
+                    routeID: session.currentRouteID,
+                    routes: self.host.routes)
                 if let onLatencyChange = self.onLatencyChange {
                     onLatencyChange()
                 } else {
@@ -382,6 +389,7 @@ package final class TmuxConsoleProjection: ConsoleHostProjection {
     private func noteInstance(_ instance: TmuxServerInstance) {
         if let known = memory.coreID(for: host.id), known != instance.id {
             pins.removePins(hostID: host.id)
+            workspacePins?.removeWorkspaceIDPins(hostID: host.id)
             pickRemoval?.cancel()
             pickRemoval = nil
             lastKnownAgentsByPane = [:]
@@ -523,9 +531,10 @@ package final class TmuxConsoleProjection: ConsoleHostProjection {
         let statuses = memory.tmuxTurnStates(for: host.id).mapValues(\.agentStatus)
         let organization = TmuxOrganization.build(inventory, statuses: statuses, checkouts: knownCheckouts)
         let builder = ConsolePaneRowBuilder(host: host, inventory: organization.snapshot)
-        let agents = builder.agentRows(liveChange: { _ in nil })
+        var agents = builder.agentRows(liveChange: { _ in nil })
         var rows = builder.terminalRows(agents: agents, liveChange: { _ in nil })
         for pane in organization.panes {
+            agents[pane.paneID]?.tabLabelIsAutomatic = pane.windowRenamesAutomatically
             rows[pane.paneID]?.gridColumns = pane.width
             rows[pane.paneID]?.gridRows = pane.height
             rows[pane.paneID]?.tabLabelIsAutomatic = pane.windowRenamesAutomatically
@@ -1793,6 +1802,17 @@ package final class TmuxConsoleProjection: ConsoleHostProjection {
         return ClaudePermissionMode.Launch(pid: pid, facts: facts)
     }
 
+    package func agyProcessIDs(paneID: String) async throws -> [Int] {
+        guard !isAwaitingSnapshot, let pane = inventoryPane(paneID), !pane.isDead, let activeServer = server
+        else { return [] }
+        let binder = chatBinder(paneID: paneID, program: .agy, server: activeServer)
+        guard let tree = try await binder.readTerminalProcesses(of: HerdrCoreTerminalRecord(tmuxPane: pane), ask: .init()),
+            binder.agentProcess(in: tree) != nil,
+            inventoryCore == activeServer.instance.id
+        else { return [] }
+        return tree.facts.keys.compactMap { Int($0) }
+    }
+
     package func chatCandidates(paneID: String, program: ChatProgram) async throws -> ChatCandidatesAnswer {
         guard !isAwaitingSnapshot, inventory != nil else { throw TransportError.cancelled }
         guard let pane = inventoryPane(paneID), !pane.isDead, let activeServer = server else {
@@ -1995,6 +2015,9 @@ package final class TmuxConsoleProjection: ConsoleHostProjection {
         }
         files.skimTranscript = { request in
             try await session.withTransport { $0.hostServices }.skimTranscript(request)
+        }
+        files.scanSwarm = { request in
+            try await session.withTransport { $0.hostServices }.scanSwarm(request)
         }
         files.readHeadAndTail = { path, headBytes, tailBytes, expectedSize in
             try await session.withTransport { $0.hostServices }.readHostFileHeadAndTailResult(

@@ -91,6 +91,7 @@ struct HostOnboardingView: View {
             harnessEdits: dependencies.harnessEdits,
             noteTmuxPaths: dependencies.noteTmuxPaths,
             notePlugin: dependencies.notePlugin,
+            invalidatePluginCache: dependencies.invalidatePluginCache,
             noteRexSocket: dependencies.noteRexSocket,
             borrowHostHelperConnection: dependencies.borrowHostHelperConnection)
     }
@@ -159,6 +160,9 @@ struct HostOnboardingView: View {
                 HarnessConfigEditsSection(console: harnessEdits, hostID: store.host.id)
                 if store.host.serverKind == .tmux, harnessEdits.hostStatuses[store.host.id] == .connected {
                     ClaudeCodeHooksSection(flow: harnessEdits.claudeCodeHooksFlow(on: store.host.id))
+                }
+                if store.host.serverKind == .herdrTUI, harnessEdits.hostStatuses[store.host.id] == .connected {
+                    ClaudeCodeHooksSection(flow: harnessEdits.claudeAnswerHooksFlow(on: store.host.id))
                 }
             }
 

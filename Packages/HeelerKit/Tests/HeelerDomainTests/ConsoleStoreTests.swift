@@ -306,6 +306,7 @@ struct ConsoleStoreTests {
             composerSend: true, chat: true, tabNames: true, closeTab: true,
             syncLayoutFromPlugin: true, retainsHiddenTerminals: false, copiesPaneID: true, movesPanes: true)
         expectedTUI.renamesConversationTitles = true
+        expectedTUI.renamesExistingTabs = true
         #expect(store.capabilities(for: tui.id) == expectedTUI)
         #expect(store.capabilities(for: tui.id).renameWorkspace(id: "w1"))
         #expect(!HostCapabilities(serverKind: .herdrTUI, platform: .nativeWindows).retainsHiddenTerminals)
@@ -628,10 +629,14 @@ struct ConsoleStoreTests {
         await store.resume()
 
         try await waitUntil("initial prefetch read transcript and sidebar layout loaded") {
+            guard let agentID = store.agents.first?.id,
+                let chat = store.existingChatStore(for: agentID),
+                case .following(path) = chat.conversation.phase,
+                !store.isPrefetchingChat(on: host.id)
+            else { return false }
             let readTranscript = await files.reads.contains { $0.path == path }
             return readTranscript && store.sidebarSnapshots.snapshot(for: host.id) != nil
         }
-        try await Task.sleep(for: .milliseconds(60))
 
         let readsAfterPrefetch = await files.reads.count
         let agentReadsAfterPrefetch = await transport.chatAgentReads.count
@@ -1533,6 +1538,59 @@ struct ConsoleStoreTests {
         #expect(projection.agentsByPane["missing:p"]?.showsTabLabel == false)
     }
 
+    @Test func newAgentIntoAnExistingWorkspaceUsesTheWorkspacesDirectory() async throws {
+        let host = Host.fixture()
+        let snapshot = SessionSnapshot(
+            agents: [], layouts: [],
+            panes: [
+                PaneInfo(
+                    agentStatus: .idle, focused: false, paneID: "w1:p1", revision: 1,
+                    tabID: "w1:t1", terminalID: "term-1", workspaceID: "w1",
+                    cwd: "/home/dev/herdr-tabs"),
+                PaneInfo(
+                    agentStatus: .idle, focused: true, paneID: "w1:p2", revision: 1,
+                    tabID: "w1:t2", terminalID: "term-2", workspaceID: "w1",
+                    cwd: "/home/dev/other"),
+            ],
+            protocolVersion: 22,
+            tabs: [
+                TabInfo(agentStatus: .idle, focused: false, label: "first", number: 1,
+                        paneCount: 1, tabID: "w1:t1", workspaceID: "w1"),
+                TabInfo(agentStatus: .idle, focused: true, label: "second", number: 2,
+                        paneCount: 1, tabID: "w1:t2", workspaceID: "w1"),
+            ],
+            version: "0.9.5-fake",
+            workspaces: [.fixture(workspaceID: "w1", label: "herdr-tabs")],
+            focusedPaneID: "w1:p2", focusedTabID: "w1:t2", focusedWorkspaceID: "w1")
+        let transport = ScriptedTransport(snapshot: snapshot)
+        let session = EventsSession(subscriptions: [], connect: { transport }, keepalive: nil)
+        let changes = AsyncStream<Void>.makeStream()
+        let projection = HostConsoleProjection(
+            host: host, session: session, snapshotRetryDelay: .seconds(1),
+            onChange: { changes.continuation.yield(()) })
+        defer {
+            projection.end()
+            changes.continuation.finish()
+        }
+        projection.start(isActive: false)
+        await projection.resume()
+        for await _ in changes.stream {
+            if !projection.isAwaitingSnapshot { break }
+        }
+
+        #expect(projection.workspaces.first?.launchDirectory == "/home/dev/herdr-tabs")
+
+        _ = try await projection.startAgent(
+            AgentLaunchRequest(kind: "omp", name: "fresh", workspaceID: "w1"))
+        let fresh = await transport.agentStarts.last?.cwd
+        #expect(fresh == "/home/dev/herdr-tabs")
+
+        _ = try await projection.startAgent(
+            AgentLaunchRequest(kind: "omp", name: "beside", workspaceID: "w1", cwd: "/home/dev/other"))
+        let beside = await transport.agentStarts.last?.cwd
+        #expect(beside == "/home/dev/other")
+    }
+
     @Test func togglePinResortsThePublishedListImmediately() async throws {
         let defaults = InMemoryUserDefaults()
         let pins = PinnedAgentsStore(defaults: defaults)
@@ -2342,6 +2400,59 @@ struct ConsoleStoreTests {
         }
     }
 
+    @Test func aRecordedLaunchPresetIsReportedOnThePaneAndResnapshotted() async throws {
+        let host = Host.fixture()
+        let transport = ScriptedTransport(
+            snapshot: .fixture(agents: [.fixture(paneID: "w1:p1")]))
+        let store = makeStore(transports: [host.id: transport])
+        defer { store.setHosts([]) }
+
+        store.setHosts([host])
+        await store.resume()
+        try await waitUntil("the initial agent should arrive") {
+            guard store.agents.count == 1 else { return false }
+            let subscribed = await transport.capturedSubscriptions.last?.contains(
+                .pane(.agentStatusChanged, paneID: "w1:p1")) == true
+            let settled = await transport.snapshotFetchCount >= 2
+            return subscribed && settled
+        }
+        let snapshotsBefore = await transport.snapshotFetchCount
+
+        store.recordLaunchPreset("Work account", for: ConsoleAgent.ID(hostID: host.id, paneID: "w1:p1"))
+
+        try await waitUntil("the report should arrive") {
+            await !transport.paneMetadataReports.isEmpty
+        }
+        try await waitUntil("the report should be followed by a resync") {
+            await transport.snapshotFetchCount > snapshotsBefore
+        }
+        #expect(await transport.paneMetadataReports == [
+            PaneReportMetadataParams(
+                paneID: "w1:p1", source: "heeler", tokens: ["launch_preset": "Work account"])
+        ])
+    }
+
+    @Test func aRefusedLaunchPresetRecordLeavesTheHostConnected() async throws {
+        let host = Host.fixture()
+        let transport = ScriptedTransport(
+            snapshot: .fixture(agents: [.fixture(paneID: "w1:p1")]))
+        await transport.setPaneMetadataFailure(.channelFailed(detail: "refused"))
+        let store = makeStore(transports: [host.id: transport])
+        defer { store.setHosts([]) }
+
+        store.setHosts([host])
+        await store.resume()
+        try await waitUntil("the initial agent should arrive") { store.agents.count == 1 }
+
+        store.recordLaunchPreset("Work account", for: ConsoleAgent.ID(hostID: host.id, paneID: "w1:p1"))
+
+        try await waitUntil("the report is attempted") {
+            await transport.paneMetadataReports.count == 1
+        }
+        #expect(store.hostStatuses[host.id] == .connected)
+        #expect(store.agents.map(\.agent.paneID) == ["w1:p1"])
+    }
+
     @Test func startAgentForwardsItsParamsAndResnapshots() async throws {
         // Agent launch (#12): the request reaches the Host's transport, and the
         // started pane surfaces via one explicit resync rather than waiting
@@ -2528,7 +2639,11 @@ struct ConsoleStoreTests {
         store.setHosts([host])
         await store.resume()
         try await waitUntil("the initial Agent should arrive") {
-            store.agents.map(\.agent.paneID) == ["w1:p1"]
+            let subscribedToPane =
+                await first.capturedSubscriptions.last?.contains {
+                    if case .pane(_, paneID: "w1:p1") = $0 { true } else { false }
+                } == true
+            return store.agents.map(\.agent.paneID) == ["w1:p1"] && subscribedToPane
         }
 
         // The launched pane's membership change forces the reinstall, and
@@ -3123,6 +3238,107 @@ struct ConsoleStoreTests {
         await focusGate.open()
         try await Task.sleep(for: .milliseconds(25))
         #expect(await transport.agentFocuses.isEmpty)
+    }
+
+
+    private static let wrapperTokens = [
+        "heeler_opencode_agent": "wrapper", "heeler_opencode_session": "ses_e6a000000001Abcdefghijklmn",
+    ]
+
+    private func wrapperStore(
+        status: AgentStatus = .idle, foreground: PaneProcessInfo
+    ) async throws -> (ConsoleStore, ScriptedTransport, Host) {
+        let host = Host.fixture()
+        let info = AgentInfo.fixture(
+            paneID: "w1:p1", status: status, kind: "wrapper", tokens: Self.wrapperTokens)
+        let transport = ScriptedTransport(snapshot: .fixture(agents: [info]))
+        await transport.scriptChat(files: ChatHostFiles(status: { _ in nil }, list: { _ in nil }, read: { _ in
+            throw TransportError.cancelled
+        }, home: { "/home/test" }), agent: Agent(info))
+        await transport.scriptProcesses(foreground, facts: [:])
+        let store = makeStore(transports: [host.id: transport])
+        store.setHosts([host])
+        await store.resume()
+        try await waitUntil("the agent should arrive") { store.agents.count == 1 }
+        return (store, transport, host)
+    }
+
+    @Test func aPromptToADeclaredOpenCodeIsTypedIntoItsPane() async throws {
+        let (store, transport, host) = try await wrapperStore(
+            foreground: PaneProcessInfo(paneID: "w1:p1", foregroundProcessGroupID: 20, shellPid: 10))
+        defer { store.setHosts([]) }
+
+        _ = try await store.promptAgent(AgentPromptParams(target: "w1:p1", text: "hello\nthere"), on: host.id)
+        try await store.sendAgentKeys(["esc"], to: "w1:p1", on: host.id)
+
+        let inputs = await transport.paneSendInputs
+        #expect(inputs.map(\.text) == ["hello\nthere", nil, nil])
+        #expect(inputs.map(\.keys) == [nil, ["enter"], ["esc"]])
+        #expect(await transport.agentPromptParams.isEmpty)
+        #expect(await transport.agentSendKeysParams.isEmpty)
+    }
+
+    @Test func nothingIsTypedOnceTheShellHasTheForeground() async throws {
+        let (store, transport, host) = try await wrapperStore(
+            foreground: PaneProcessInfo(
+                paneID: "w1:p1", foregroundProcessGroupID: 10,
+                foregroundProcesses: [PaneProcessInfoProcess(name: "zsh", pid: 10)], shellPid: 10))
+        defer { store.setHosts([]) }
+
+        await #expect(throws: HerdrAPIError.self) {
+            try await store.promptAgent(AgentPromptParams(target: "w1:p1", text: "rm -rf build"), on: host.id)
+        }
+        await #expect(throws: HerdrAPIError.self) {
+            try await store.sendAgentKeys(["enter"], to: "w1:p1", on: host.id)
+        }
+        #expect(await transport.paneSendInputs.isEmpty)
+    }
+
+    @Test func aDeclaredOpenCodeStartedWithoutAShellTakesAPrompt() async throws {
+        let (store, transport, host) = try await wrapperStore(
+            foreground: PaneProcessInfo(
+                paneID: "w1:p1", foregroundProcessGroupID: 10,
+                foregroundProcesses: [PaneProcessInfoProcess(name: "wrapper", pid: 10)], shellPid: 10))
+        defer { store.setHosts([]) }
+
+        _ = try await store.promptAgent(AgentPromptParams(target: "w1:p1", text: "hello"), on: host.id)
+        #expect(await transport.paneSendInputs.count == 2)
+    }
+
+    @Test func aBlockedDeclaredOpenCodeRefusesAPrompt() async throws {
+        let (store, transport, host) = try await wrapperStore(
+            status: .blocked,
+            foreground: PaneProcessInfo(paneID: "w1:p1", foregroundProcessGroupID: 20, shellPid: 10))
+        defer { store.setHosts([]) }
+
+        await #expect(throws: HerdrAPIError(code: "agent_blocked", message: "agent wrapper is blocked")) {
+            try await store.promptAgent(AgentPromptParams(target: "w1:p1", text: "hello"), on: host.id)
+        }
+        #expect(await transport.paneSendInputs.isEmpty)
+    }
+
+    @Test func aDeclarationThatArrivesLaterRefreshesTheAgent() async throws {
+        let host = Host.fixture()
+        let transport = ScriptedTransport(
+            snapshot: .fixture(agents: [.fixture(paneID: "w1:p1", kind: "wrapper")]))
+        let store = makeStore(transports: [host.id: transport])
+        store.setHosts([host])
+        defer { store.setHosts([]) }
+        await store.resume()
+        try await waitUntil("the agent should arrive") { store.agents.map(\.agent.kind) == ["wrapper"] }
+
+        await transport.setSnapshot(
+            .fixture(agents: [.fixture(paneID: "w1:p1", kind: "wrapper", tokens: Self.wrapperTokens)]))
+        let pane: JSONValue = .object([
+            "agent": .string("wrapper"), "agent_status": .string("idle"), "focused": .bool(false),
+            "pane_id": .string("w1:p1"), "revision": .number(2), "tab_id": .string("w1:t1"),
+            "terminal_id": .string("term_w1:p1"), "workspace_id": .string("w1"),
+            "tokens": .object(Self.wrapperTokens.mapValues(JSONValue.string)),
+        ])
+        try await waitUntil("the events stream should be live") {
+            await transport.emit(HerdrEvent(kind: GlobalEventKind.paneUpdated.kind, data: .object(["pane": pane])))
+        }
+        try await waitUntil("the agent should read as OpenCode") { store.agents.map(\.agent.kind) == ["opencode"] }
     }
 
     @Test func renameAgentForwardsItsParamsAndResnapshots() async throws {
@@ -3954,6 +4170,49 @@ struct ConsoleStoreTests {
         }
         #expect(store.connectionRecoveryTitle(for: host.id) == nil)
         #expect(await second.agentPromptParams.isEmpty, "a lost send must not run again")
+    }
+
+    @Test func sendToTypesIntoTheTargetWhenTheHostCannotPromptAnAgent() async throws {
+        let host = Host.fixture()
+        let transport = ScriptedTransport(
+            snapshot: .fixture(agents: [.fixture(paneID: "w1:p1"), .fixture(paneID: "w1:p2")]))
+        await transport.setAgentPromptFailure(TransportError.hostFeatureUnavailable(feature: "The Composer"))
+        let store = makeStore(transports: [host.id: transport])
+        store.setHosts([host])
+        defer { store.setHosts([]) }
+        await store.resume()
+        try await waitUntil("both Agents should arrive") { store.agents.count == 2 }
+        let sender = try #require(store.agents.first { $0.agent.paneID == "w1:p1" })
+        let target = try #require(store.agents.first { $0.agent.paneID == "w1:p2" })
+
+        let delivery = try await store.sendToAgent("hello", from: sender, to: target.id)
+
+        #expect(delivery == .typed)
+        let typed = AgentMessage.typedText("hello", from: "w1:p1", to: "w1:p2")
+        #expect(await transport.paneSendInputs.map(\.text) == [typed])
+        #expect(await transport.paneSendInputs.map(\.paneID) == ["w1:p2"])
+        #expect(await transport.agentSendKeysParams.map(\.keys) == [["enter"]])
+        #expect(await transport.agentSendKeysParams.map(\.target) == ["w1:p2"])
+    }
+
+    @Test func sendToPromptsTheTargetWhenTheHostCanPromptAnAgent() async throws {
+        let host = Host.fixture()
+        let transport = ScriptedTransport(
+            snapshot: .fixture(agents: [.fixture(paneID: "w1:p1"), .fixture(paneID: "w1:p2")]))
+        let store = makeStore(transports: [host.id: transport])
+        store.setHosts([host])
+        defer { store.setHosts([]) }
+        await store.resume()
+        try await waitUntil("both Agents should arrive") { store.agents.count == 2 }
+        let sender = try #require(store.agents.first { $0.agent.paneID == "w1:p1" })
+        let target = try #require(store.agents.first { $0.agent.paneID == "w1:p2" })
+
+        let delivery = try await store.sendToAgent("hello", from: sender, to: target.id)
+
+        #expect(delivery == .typed)
+        #expect(await transport.agentPromptParams.map(\.target) == ["w1:p2"])
+        #expect(await transport.paneSendInputs.isEmpty)
+        #expect(await transport.agentSendKeysParams.isEmpty)
     }
 
     @Test func leavingPastTheGracePeriodKeepsTheDetailsAgent() async throws {

@@ -74,6 +74,7 @@ final class HeelerAppModel {
         sceneDirectory: AgentSceneDirectory,
         hostStore: HostStore = HostStore(),
         console: ConsoleStore = ConsoleStore(
+            bookmarks: BookmarkedConversationStore(defaults: .standard),
             followRecords: ChatFollowRecordStore(defaults: .standard),
             chatCache: FileChatTranscriptCache(), hostFileCache: HostFileCache(),
             usageWidgets: AgentUsageWidgetPublisher(),
@@ -142,9 +143,7 @@ final class HeelerAppModel {
         let baseUpdatePlugin = hostUpdatesWork.updatePlugin
         hostUpdatesWork.updatePlugin = { [weak console] host in
             let outcome = await baseUpdatePlugin(host)
-            await MainActor.run {
-                console?.invalidateHostIntegrationCaches(for: host.id)
-            }
+            await console?.invalidatePluginCacheNow(for: host.id)
             return outcome
         }
         let hostUpdates = HostUpdatesStore(
@@ -172,8 +171,11 @@ final class HeelerAppModel {
             coreKernel: { [weak console] in console?.hostCoreKernels[$0] },
             noteTmuxPaths: { [weak hostStore] id, paths in try? hostStore?.noteTmuxPaths(paths, for: id) },
             notePlugin: { [weak console, weak hostUpdates] id, status in
-                console?.invalidateHostIntegrationCaches(for: id)
+                console?.notePluginStatus(status, for: id)
                 hostUpdates?.notePlugin(status, for: id)
+            },
+            invalidatePluginCache: { [weak console] id in
+                console?.invalidatePluginCache(for: id)
             },
             noteRexSocket: { [weak hostStore] id, socket in try? hostStore?.noteRexSocket(socket, for: id) },
             borrowHostHelperConnection: { [weak console] host in
@@ -192,6 +194,9 @@ final class HeelerAppModel {
             presentedAgent: { [weak sceneDirectory] in sceneDirectory?.keyScenePresentedAgent },
             triggers: { [weak notificationPreferences] in
                 notificationPreferences?.confirmedTriggers(for: $0) ?? notificationPreferences?.rexBannerTriggers(for: $0)
+            },
+            isSoundEnabled: { [weak notificationPreferences] in
+                notificationPreferences?.choices?.bannerSound ?? true
             },
             rexRecipient: { [weak console] in console?.rexBannerRecipient(for: $0) },
             verifyRexRecipient: { [weak console] id, captured in
@@ -290,6 +295,9 @@ final class HeelerAppModel {
     private func protectedDataDidBecomeAvailable() {
         SSHCertificateProfileStore.shared.reloadIfAwaitingProtectedData()
         whatsNew.reloadIfAwaitingProtectedData()
+        console.reloadIfAwaitingProtectedData()
+        liveActivities.reloadIfAwaitingProtectedData()
+        notificationPreferences.choices?.reloadIfAwaitingProtectedData()
         guard hostStore.reloadIfAwaitingProtectedData() else { return }
         if !hostStore.isCatalogUnavailable {
             liveActivityHosts.publish(hostStore.hosts)
@@ -434,6 +442,7 @@ final class HeelerAppModel {
         bannerStore.setRexForeground(phase == .active, agents: console.agents)
         switch phase {
         case .active:
+            HostLatencySampleStore.shared.didBecomeActive()
             protectedDataDidBecomeAvailable()
             SSHCertificateProfileStore.shared.refreshForForeground()
             console.prepareForForegroundActivation()
@@ -446,6 +455,7 @@ final class HeelerAppModel {
         case .inactive:
             console.saveUnsentText()
         case .background:
+            HostLatencySampleStore.shared.didEnterBackground()
             console.saveUnsentText()
             console.flushCoreHostMemory()
             console.cancelForegroundActivationPreparation()
@@ -599,7 +609,9 @@ final class HeelerAppModel {
     }
 
     private func applyNotificationChoices() {
-        guard !hostStore.isCatalogUnavailable, let choices = notificationPreferences.choices else { return }
+        guard !hostStore.isCatalogUnavailable, let choices = notificationPreferences.choices,
+            !choices.isAwaitingProtectedData
+        else { return }
         let hosts = hostStore.hosts
         let detailedAlerts = AgentNotificationDetailPreferences()
         if !choices.isSettled {

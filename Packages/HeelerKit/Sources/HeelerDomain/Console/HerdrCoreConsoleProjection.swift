@@ -81,6 +81,7 @@ package final class HerdrCoreConsoleProjection: ConsoleHostProjection {
 
     private let memory: HerdrCoreHostMemory
     private let pins: PinnedAgentsStore
+    private let workspacePins: PinnedWorkspacesStore?
     private let onLatencyChange: (@MainActor @Sendable () -> Void)?
     private let onChange: @MainActor @Sendable () -> Void
     private var records: [HerdrCoreTerminalRecord] = []
@@ -165,6 +166,7 @@ package final class HerdrCoreConsoleProjection: ConsoleHostProjection {
         session: HerdrCoreHostSession,
         memory: HerdrCoreHostMemory,
         pins: PinnedAgentsStore,
+        workspacePins: PinnedWorkspacesStore? = nil,
         gitGate: GitExecGate,
         herdrAppRename: Bool,
         chatTypingClock: BlockedCardClock = .live,
@@ -179,6 +181,7 @@ package final class HerdrCoreConsoleProjection: ConsoleHostProjection {
         self.memory = memory
         kernel = memory.kernel(for: host.id)
         self.pins = pins
+        self.workspacePins = workspacePins
         self.gitGate = gitGate
         self.herdrAppRename = herdrAppRename
         self.chatTypingClock = chatTypingClock
@@ -204,6 +207,10 @@ package final class HerdrCoreConsoleProjection: ConsoleHostProjection {
             for await _ in session.latencyUpdates {
                 guard !Task.isCancelled, let self, !self.hasEnded else { return }
                 self.latency = session.currentLatency
+                HostLatencySampleStore.shared.record(
+                    session.currentLatency,
+                    routeID: session.currentRouteID,
+                    routes: self.host.routes)
                 if let onLatencyChange = self.onLatencyChange {
                     onLatencyChange()
                 } else {
@@ -356,6 +363,7 @@ package final class HerdrCoreConsoleProjection: ConsoleHostProjection {
         case .snapshot(let snapshot, let coreID):
             if let known = memory.coreID(for: host.id), known != coreID {
                 pins.removePins(hostID: host.id)
+                workspacePins?.removeWorkspaceIDPins(hostID: host.id)
                 lastKnownAgentsByPane = [:]
                 shownAgents = []
                 droppedPicks = [:]
@@ -493,7 +501,8 @@ package final class HerdrCoreConsoleProjection: ConsoleHostProjection {
             return
         case .title(let terminal, let title):
             guard let index = records.firstIndex(where: { $0.address == terminal }) else { return }
-            let previousAgent = HerdrCoreAgentRule.agent(in: records[index])
+            let previousRecord = records[index]
+            let previousAgent = HerdrCoreAgentRule.agent(in: previousRecord)
             let wasDone = memory.turnStates(for: host.id)[terminal]?.isDone == true
             records[index].title = title
             let nextAgent = HerdrCoreAgentRule.agent(in: records[index])
@@ -505,6 +514,11 @@ package final class HerdrCoreConsoleProjection: ConsoleHostProjection {
                 return
             }
             guard !isAwaitingSnapshot else { return }
+            if tabLabelCouldChange(for: terminal, from: previousRecord, to: records[index]) {
+                rebuildRows()
+                publish()
+                return
+            }
             if foldTitle(title, for: terminal) {
                 publish()
             }
@@ -648,6 +662,27 @@ package final class HerdrCoreConsoleProjection: ConsoleHostProjection {
         return true
     }
 
+    private func tabLabelCouldChange(
+        for terminal: String, from previous: HerdrCoreTerminalRecord, to next: HerdrCoreTerminalRecord
+    ) -> Bool {
+        guard let row = terminalsByPane[terminal] else { return false }
+        let isLead = !terminalsByPane.values.contains {
+            $0.tabID == row.tabID && $0.snapshotOrder < row.snapshotOrder
+        }
+        guard isLead else { return false }
+        let rawName = documentTabName(for: next) ?? ""
+        return HerdrCoreOrganization.tabLabel(named: rawName, lead: previous)
+            != HerdrCoreOrganization.tabLabel(named: rawName, lead: next)
+    }
+
+    private func documentTabName(for record: HerdrCoreTerminalRecord) -> String? {
+        guard let spaceID = record.labels["herdr.space"], !spaceID.isEmpty,
+            let tabID = record.labels["herdr.tab"], !tabID.isEmpty,
+            let space = document?.spaces.first(where: { $0.id == spaceID })
+        else { return nil }
+        return space.tabs.first { $0.id == tabID }?.name
+    }
+
     private func foldTitle(_ title: String, for terminal: String) -> Bool {
         let terminalTitle = title.isEmpty ? nil : title
         let stripped = terminalTitle.map(TerminalTitleGlyphs.strip)
@@ -785,6 +820,9 @@ package final class HerdrCoreConsoleProjection: ConsoleHostProjection {
             rows[record.address]?.gridColumns = record.columns
             rows[record.address]?.gridRows = record.rows
             rows[record.address]?.foregroundCommand = TerminalForegroundCommand.text(of: record)
+            if let tabID = rows[record.address]?.tabID {
+                rows[record.address]?.tabLabelIsAutomatic = organization.automaticTabIDs.contains(tabID)
+            }
         }
         terminalsByPane = rows
         noteDepartedAgents(listed: agents)
@@ -2097,7 +2135,8 @@ package final class HerdrCoreConsoleProjection: ConsoleHostProjection {
             let normalized = RemoteFileRange(
                 path: RemoteFilePath.windowsForSFTP(range.path),
                 offset: range.offset,
-                maxBytes: range.maxBytes)
+                maxBytes: range.maxBytes,
+                skipFileSize: range.skipFileSize)
             return try await session.withTransport { $0.hostServices }.readFileSlice(normalized)
         }
     }
@@ -2188,6 +2227,17 @@ package final class HerdrCoreConsoleProjection: ConsoleHostProjection {
             let pid = binder.agentProcess(in: tree), let facts = tree.facts[pid], inventoryCore == core
         else { return nil }
         return ClaudePermissionMode.Launch(pid: pid, facts: facts)
+    }
+
+    package func agyProcessIDs(paneID: String) async throws -> [Int] {
+        guard hasInventory, departedAgentsByPane[paneID] == nil else { return [] }
+        let core = inventoryCore
+        let record = try await inventoryTransport().terminalRecord(paneID)
+        let binder = chatBinder(paneID: paneID, program: .agy, core: core)
+        guard let tree = try await binder.readTerminalProcesses(of: record, ask: .init()),
+            binder.agentProcess(in: tree) != nil, inventoryCore == core
+        else { return [] }
+        return tree.facts.keys.compactMap { Int($0) }
     }
 
     private func chatBinder(paneID: String, program: ChatProgram, core: String?) -> HerdrCoreSessionBinder {
@@ -2399,7 +2449,8 @@ package final class HerdrCoreConsoleProjection: ConsoleHostProjection {
                 let normalized = RemoteFileRange(
                     path: RemoteFilePath.windowsForSFTP(range.path),
                     offset: range.offset,
-                    maxBytes: range.maxBytes)
+                    maxBytes: range.maxBytes,
+                    skipFileSize: range.skipFileSize)
                 return try await session.withTransport { $0.hostServices }.readHostFileRange(normalized)
             },
             // Chat reads over SFTP, in the form that opens.
@@ -2421,6 +2472,9 @@ package final class HerdrCoreConsoleProjection: ConsoleHostProjection {
         }
         files.skimTranscript = { request in
             try await session.withTransport { $0.hostServices }.skimTranscript(request)
+        }
+        files.scanSwarm = { request in
+            try await session.withTransport { $0.hostServices }.scanSwarm(request)
         }
         files.readHeadAndTail = { path, headBytes, tailBytes, expectedSize in
             try await session.withTransport { $0.hostServices }.readHostFileHeadAndTailResult(

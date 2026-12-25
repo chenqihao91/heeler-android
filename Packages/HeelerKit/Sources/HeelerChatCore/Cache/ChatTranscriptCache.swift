@@ -124,6 +124,7 @@ package struct ChatCacheDocument: Codable, Equatable, Sendable {
     package var olderAwaitsUser: Bool?
     package var artifacts: [ChatArtifact]?
     package var artifactScanCoverageStart: UInt64?
+    package var hasSwarmActivity: Bool?
     /// The app localization the entries' own words are in. Reducers word
     /// notices, tool rows and Background Work as they read, so a document
     /// saved under another language is discarded rather than shown beside
@@ -150,6 +151,7 @@ package struct ChatCacheDocument: Codable, Equatable, Sendable {
         olderAwaitsUser: Bool? = nil,
         artifacts: [ChatArtifact]? = nil,
         artifactScanCoverageStart: UInt64? = nil,
+        hasSwarmActivity: Bool? = nil,
         localization: String? = ChatCacheDocument.currentLocalization
     ) {
         formatVersion = Self.currentFormatVersion
@@ -176,6 +178,7 @@ package struct ChatCacheDocument: Codable, Equatable, Sendable {
         self.olderAwaitsUser = olderAwaitsUser
         self.artifacts = artifacts
         self.artifactScanCoverageStart = artifactScanCoverageStart
+        self.hasSwarmActivity = hasSwarmActivity
         self.localization = localization
     }
 

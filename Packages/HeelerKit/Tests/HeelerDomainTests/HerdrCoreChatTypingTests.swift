@@ -129,7 +129,9 @@ struct HerdrCoreChatTypingTests {
             self.console = console
             console.setHosts([host])
             await console.resume()
-            try await until("the Agent") { [console] in !console.agents.isEmpty }
+            try await until("the Agent") { [console, host] in
+                !console.agents.isEmpty && console.isHostReadyForInput(host.id)
+            }
             let agent = try #require(console.agents.first)
             self.agent = agent
             composer = console.composerStore(for: agent)
@@ -304,7 +306,7 @@ struct HerdrCoreChatTypingTests {
         let events = try #require(await fixture.scripted.sockets.first)
         await events.deliverEndOfFile()
         try await Self.until("the new core's snapshot") { [console = fixture.console, host = fixture.host] in
-            console.hostCores[host.id] == "c2" && !console.agents.isEmpty
+            console.hostCores[host.id] == "c2" && !console.agents.isEmpty && console.isHostReadyForInput(host.id)
         }
         return await fixture.scripted.attaches.count
     }
@@ -1176,6 +1178,33 @@ struct HerdrCoreChatTypingTests {
         #expect(await pane.answersOnAnotherDialog == [false, false])
     }
 
+    @Test func anAnswerToAClosedPromptSaysNothingWasSent() async throws {
+        let dialog = try ScreenFixture.screen("claude-30-par-first")
+        let pane = ClosingPane(showing: dialog)
+        let card = BlockedCardStore(
+            program: .claude,
+            io: BlockedScreenIO(
+                readScreen: { await pane.screen },
+                sendKeys: { _ in Issue.record("Keys went to a closed prompt") },
+                paste: { _ in Issue.record("Text went to a closed prompt") }),
+            clock: ManualClock().clock)
+        card.update(activity: .blocked)
+        await card.refresh()
+
+        await pane.show(try ScreenFixture.screen(Self.readyScreen))
+        await card.perform(.choose(ordinal: 1))
+        card.update(activity: .idle)
+        await card.refresh()
+
+        #expect(card.closedPromptNotice == BlockedCardStore.closedMessage)
+
+        await pane.show(dialog)
+        card.update(activity: .blocked)
+        await card.refresh()
+
+        #expect(card.closedPromptNotice == nil)
+    }
+
     @Test func stopPressesNothingOnceTheAgentLeavesWhileItsViewerOpens() async throws {
         let fixture = try await Fixture()
         await fixture.scripted.holdAttachReplies(onlyViewers: true)
@@ -1488,4 +1517,10 @@ extension Array {
     fileprivate subscript(safe index: Int) -> Element? {
         indices.contains(index) ? self[index] : nil
     }
+}
+
+private actor ClosingPane {
+    private(set) var screen: ANSIScreen
+    init(showing screen: ANSIScreen) { self.screen = screen }
+    func show(_ next: ANSIScreen) { screen = next }
 }

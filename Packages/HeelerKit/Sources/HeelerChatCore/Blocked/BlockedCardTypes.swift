@@ -18,11 +18,18 @@ package struct BlockedScreenIO: Sendable {
     package var holdsDialogsWhileUnknown = false
     package var checksTrustWithStaleWorkingReport = false
     package var readScreen: @Sendable () async throws -> ANSIScreen
+    package var readHistory: (@Sendable () async throws -> ANSIScreen)? = nil
     package var readOpensAttach = false
     package var sendKeys: @Sendable ([String]) async throws -> Void
     package var paste: @Sendable (String) async throws -> Void
     package var typeWhileShowing: (@Sendable (Typing, @escaping @Sendable (ANSIScreen) async -> Bool) async throws -> Void)? = nil
     package var recordAnswer: (@Sendable (BlockedAnswerKind) async -> Void)? = nil
+    package var answerPiQuestion: (@Sendable (_ callID: String, _ payload: Data) async throws -> PiQuestionAnswer.Outcome)? = nil
+    package var answerAgy: (@Sendable (AgyAnswer.Request, _ conversation: String?) async throws -> AgyAnswer.Outcome)? = nil
+    package var prepareClaudeAnswer: (@Sendable (ClaudeAnswer.Choice, ChatPendingRequest) async throws -> ClaudeAnswer.Delivery?)? = nil
+    package var answerCodex: (@Sendable (CodexAnswer.Choice) async throws -> CodexAnswer.Outcome)? = nil
+
+    package var piQuestionWaiting: (@Sendable (_ callID: String) async -> Bool)? = nil
 
     package init(
         droidTarget: (@Sendable () async throws -> DroidDialogTarget?)? = nil,
@@ -34,7 +41,8 @@ package struct BlockedScreenIO: Sendable {
         sendKeys: @escaping @Sendable ([String]) async throws -> Void,
         paste: @escaping @Sendable (String) async throws -> Void,
         typeWhileShowing: (@Sendable (Typing, @escaping @Sendable (ANSIScreen) async -> Bool) async throws -> Void)? = nil,
-        recordAnswer: (@Sendable (BlockedAnswerKind) async -> Void)? = nil
+        recordAnswer: (@Sendable (BlockedAnswerKind) async -> Void)? = nil,
+        answerPiQuestion: (@Sendable (String, Data) async throws -> PiQuestionAnswer.Outcome)? = nil
     ) {
         self.droidTarget = droidTarget
         self.hostName = hostName
@@ -46,6 +54,7 @@ package struct BlockedScreenIO: Sendable {
         self.paste = paste
         self.typeWhileShowing = typeWhileShowing
         self.recordAnswer = recordAnswer
+        self.answerPiQuestion = answerPiQuestion
     }
 
     package func type(_ typing: Typing, whileShowing check: @escaping @Sendable (ANSIScreen) async -> Bool) async throws {
@@ -87,6 +96,7 @@ package struct BlockedCard: Equatable, Sendable {
     package let dialog: BlockedDialog
     package let request: ChatPendingRequest?
     package var rexRecordEnd: UInt64? = nil
+    package var takesData = false
 
     package init(
         conversationGeneration: Int? = nil,

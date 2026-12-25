@@ -137,6 +137,7 @@ package protocol ConsoleHostProjection: AnyObject, Sendable {
     func renameAgent(_ paneID: String, name: String?) async throws
     func renameTab(_ tabID: String, label: String) async throws
     func renameWorkspace(_ workspaceID: String, label: String) async throws
+    func recordLaunchPreset(_ name: String, paneID: String)
 
     // MARK: One Agent
 
@@ -242,6 +243,10 @@ package protocol ConsoleHostProjection: AnyObject, Sendable {
     func droidDialogTarget(paneID: String) async throws -> DroidDialogTarget?
     func chatInputTarget(paneID: String, program: ChatProgram) async throws -> DroidDialogTarget?
     func claudePermissionLaunch(paneID: String) async throws -> ClaudePermissionMode.Launch?
+
+    var answersAgyMembers: Bool { get }
+    func agyProcessIDs(paneID: String) async throws -> [Int]
+    func runAgyMemberScript(_ script: Data, isAnswer: Bool) async throws -> String
 }
 
 /// What a checked Composer Send came to. The Composer shows each case itself.
@@ -353,6 +358,8 @@ extension ConsoleHostProjection {
         throw TransportError.hostFeatureUnavailable(feature: String(localized: "Rename Tab"))
     }
 
+    package func recordLaunchPreset(_ name: String, paneID: String) {}
+
     package func startTemplate(_ request: TemplateLaunchRequest) async throws -> Agent {
         throw TransportError.hostFeatureUnavailable(feature: String(localized: "Templates"))
     }
@@ -430,4 +437,14 @@ extension ConsoleHostProjection {
         return try await droidDialogTarget(paneID: paneID)
     }
     package func claudePermissionLaunch(paneID _: String) async throws -> ClaudePermissionMode.Launch? { nil }
+
+    package var answersAgyMembers: Bool { true }
+
+    package func agyProcessIDs(paneID: String) async throws -> [Int] {
+        try await processInfo(paneID: paneID).foregroundProcesses?.map(\.pid) ?? []
+    }
+
+    package func runAgyMemberScript(_ script: Data, isAnswer: Bool) async throws -> String {
+        try await withHostServices { try await $0.runAgyMemberScript(script, isAnswer: isAnswer) }
+    }
 }

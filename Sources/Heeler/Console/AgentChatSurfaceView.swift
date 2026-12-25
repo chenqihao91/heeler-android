@@ -31,6 +31,7 @@ struct AgentChatSurfaceView: View {
     private let showChanges: (() -> Void)?
     /// Opens Files over this screen; nil hides the menu entry.
     private let showFiles: (() -> Void)?
+    private let showFolder: ((String) -> Void)?
     private let workspaceDrawer: WorkspaceTerminalDrawer?
     /// Swaps the detail back to the Agent terminal.
     private let selectSurface: (AgentDetailSurface) -> Void
@@ -45,6 +46,9 @@ struct AgentChatSurfaceView: View {
     @State private var pinnedPromptHeight: CGFloat = 0
     @State private var bottomEdge = ChatTimelineBottomEdge()
     @State private var surfaceHeight: CGFloat = 0
+    @State private var conversationRoom = ConversationRoom.ample
+    @FocusState private var isRevisionFocused: Bool
+    @State private var sideChatFullWidth: CGFloat = 0
     @State private var collapseControlHeight: CGFloat = 0
     @State private var artifactControlHeight: CGFloat = 0
     private var switchingSetting: AgentSettingOverrides.Setting? {
@@ -58,6 +62,7 @@ struct AgentChatSurfaceView: View {
     @State private var backgroundWorkHeight: CGFloat = 0
     @State private var mountedWindow = WindowReference()
     @State private var windowControlsHeight: CGFloat = 0
+    @State private var sideSafeArea = EdgeInsets()
     @State private var certProfileStore = SSHCertificateProfileStore.shared
     @State private var certRenewal = SSHCertificateRenewalController()
     /// Shared with the terminal: one reading preference across surfaces.
@@ -75,7 +80,9 @@ struct AgentChatSurfaceView: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.portPreviewOpener) private var portPreview
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.displayScale) private var displayScale
     @Environment(\.sceneWindow) private var sceneWindow
     @Environment(\.detailCrossfade) private var detailCrossfade
     @Environment(\.consoleHostFilter) private var hostFilter
@@ -84,6 +91,7 @@ struct AgentChatSurfaceView: View {
     @Environment(\.detailTopChromeInset) private var topChromeInset
     @Environment(\.detailBarRow) private var barRow
     @Environment(\.detailSurfaceEdges) private var surfaceEdges
+    @Environment(\.showsDetailSidebarToggle) private var showsSidebarToggle
     @Environment(WhatsNewStore.self) private var whatsNew: WhatsNewStore?
 
     init(
@@ -100,6 +108,7 @@ struct AgentChatSurfaceView: View {
         onClosed: @escaping () -> Void,
         showChanges: (() -> Void)?,
         showFiles: (() -> Void)? = nil,
+        showFolder: ((String) -> Void)? = nil,
         workspaceDrawer: WorkspaceTerminalDrawer?,
         selectSurface: @escaping (AgentDetailSurface) -> Void
     ) {
@@ -116,6 +125,7 @@ struct AgentChatSurfaceView: View {
         self.onClosed = onClosed
         self.showChanges = showChanges
         self.showFiles = showFiles
+        self.showFolder = showFolder
         self.workspaceDrawer = workspaceDrawer
         self.selectSurface = selectSurface
         // Chat lists only the skills its `/` menu sends, in the menu, the
@@ -168,6 +178,11 @@ struct AgentChatSurfaceView: View {
             Text(verbatim: question.detail)
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { surfaceHeight = $0 }
+        .onGeometryChange(for: EdgeInsets.self) {
+            EdgeInsets(top: 0, leading: $0.safeAreaInsets.leading, bottom: 0, trailing: $0.safeAreaInsets.trailing)
+        } action: {
+            sideSafeArea = $0
+        }
         // Keyboard avoidance is `TerminalKeyboardInset`'s, as on the
         // terminal, so swapping surfaces never changes the proposal.
         .ignoresSafeArea(.keyboard, edges: .bottom)
@@ -198,7 +213,9 @@ struct AgentChatSurfaceView: View {
             session: session,
             skills: skills,
             onInsertSkill: { composer.insertIntoDraft($0.chatInsertionText) },
-            onInsertSnippet: { composer.insertIntoDraft($0.body) },
+            onInsertSnippet: {
+                session.composer(for: presentationModel.sharedModals.draftKind).insertIntoDraft($0.body)
+            },
             onSwitchAgent: { switchToAgent($0) },
             onDismissCloseFailure: { closer.dismissFailure() }))
         .sheet(isPresented: $presentationModel.isShowingBackgroundWork) {
@@ -210,13 +227,11 @@ struct AgentChatSurfaceView: View {
                 }
             }
         }
-        .sheet(isPresented: $presentationModel.isShowingSwarm) {
-            if let chat {
-                ConsoleSheetContent(ConsoleSheetPresentation(horizontalSizeClass: horizontalSizeClass)) {
-                    ChatSwarmSheet(
-                        chat: chat, isHostConnected: isHostConnected, sheetPresentation: $0)
-                }
-            }
+        .sheet(item: $presentationModel.previewedImage) { image in
+            ChatPanelImagePreview(
+                image: image, loadImage: timelineActions.loadImage,
+                onDone: { presentationModel.previewedImage = nil })
+                .ignoresSafeArea()
         }
         .sheet(isPresented: $presentationModel.isShowingSteps) {
             if let chat {
@@ -278,11 +293,11 @@ struct AgentChatSurfaceView: View {
                     perform: { await switchConversation($0) })
             }
         }
-        .fullScreenCover(item: $presentationModel.previewedFile) { preview in
+        .fullScreenCover(item: shownFilePreview) { preview in
             filePreview(preview)
         }
         .workspaceTerminalOverview(
-            isPresented: $presentationModel.isShowingTerminalOverview, drawer: workspaceDrawer,
+            isPresented: $presentationModel.isShowingTerminalOverview, scope: .agents, drawer: workspaceDrawer,
             screenColors: terminal.themes.selection(for: themeAppearance).screenColors(for: themeAppearance),
             onPick: pickFromTerminalOverview)
         .alert("Couldn't Change Setting", isPresented: Binding(
@@ -294,6 +309,12 @@ struct AgentChatSurfaceView: View {
             Text(presentationModel.permissionErrorMessage ?? "")
         }
         .sshCertificateRenewalSheets(controller: certRenewal)
+    }
+
+    private var shownFilePreview: Binding<HostFilePreview?> {
+        Binding(
+            get: { presentationModel.previewedFile.flatMap { $0.isReadyToShow ? $0 : nil } },
+            set: { presentationModel.previewedFile = $0 })
     }
 
     private func filePreview(_ preview: HostFilePreview) -> some View {
@@ -318,12 +339,16 @@ struct AgentChatSurfaceView: View {
         let chat = chat
         let viewerID = presentationModel.viewerID
         let composer = composer
+        let sideQuestion = session.sideQuestion
         let overrides = session.settingOverrides
         presentationModel.watchStageExit(isOnStage: isOnStage) {
             chat?.hide(presentationModel.viewerID)
             composer.voice.composerDidLeaveScreen()
+            sideQuestion.voice.composerDidLeaveScreen()
             overrides.clearPendingModelAndEffort()
             composer.setCommandMode(false)
+            composer.settleRecipient()
+            foldSwarm()
         }
     }
 
@@ -358,11 +383,12 @@ struct AgentChatSurfaceView: View {
             let resolved = entriesMemo.resolve(
                 generation: feed.generation,
                 revision: feed.revision,
+                turnsRevision: feed.turnsRevision,
                 history: feed.history,
                 outputs: feed.outputs,
                 shellCommands: feed.shellCommands,
                 rawEntries: transcript?.entries ?? [],
-                rawTurns: transcript?.turns ?? [])
+                rawTurns: chat?.timelineTurns ?? [])
             activeTimeline.updateIfNeeded(
                 conversation: feed.generation,
                 input: ChatTimelineInput(
@@ -404,17 +430,34 @@ struct AgentChatSurfaceView: View {
         }
         .modifier(ComposerFollowWatch(chat: chat, composer: composer))
         .modifier(SideNoteNoticeWatch(chat: chat, composer: composer))
+        .modifier(
+            SwarmComposerWatch(
+                chat: chat, composer: composer,
+                holdsInput: showsBlockedCard || keyboardIsUp || sideChatCoversComposer
+                    || presentationModel.composerKeyboardPresentation == .tools
+                    || presentationModel.isPresentingModal(
+                        certRenewalPendingManualPaste: certRenewal.pendingManualPaste != nil),
+                isTyping: presentationModel.composerKeyboardPresentation == .system,
+                didSend: { chatDidSend($0) },
+                didCheckSend: { settleSwarmRoom() }))
         .onChange(of: chat?.sendStatuses, initial: true) { _, statuses in
             guard let statuses else { return }
             composer.settleUnknownOutcomes(recorded: Set(statuses.filter { $0.value == .recorded }.keys))
         }
+        .onChange(of: chat?.observedSideQuestionMessages) { _, observed in
+            guard let observed, !observed.isEmpty else { return }
+            composer.settleUnknownOutcomes(recorded: observed)
+        }
         .onChange(of: presentationModel.conversationSwitch != nil) { _, isSwitching in
             if isSwitching { whatsNew?.chatResumeTipDidFinish() }
         }
-        .onChange(of: showsBlockedCard) { _, isReplaced in
+        .onChange(of: showsBlockedCard || showsMemberCard) { _, isReplaced in
             if isReplaced {
                 composer.voice.cancel()
                 composer.setCommandMode(false)
+            } else if presentationModel.memberCardTookKeyboard {
+                presentationModel.memberCardTookKeyboard = false
+                if showsChatInput, isOnStage() { presentationModel.composerFocusRequest += 1 }
             }
             guard isReplaced, presentationModel.composerKeyboardPresentation == .tools else { return }
             prepareComposerKeyboardPresentation(.hidden)
@@ -494,9 +537,620 @@ struct AgentChatSurfaceView: View {
         }
     }
 
-    private var chatSurface: some View {
+    private var supportsSideChat: Bool {
+        guard let chat, chat.supportsSideChat else { return false }
+        return showsChatInput && !console.isSavedChat(agent.id)
+    }
+
+    private var canShowSideChat: Bool {
+        supportsSideChat && presentation == .timeline
+    }
+
+    private var sideChatAvailability: ChatSideQuestionRules.Availability {
+        if canShowSideChat {
+            return .available
+        }
+        guard supportsSideChat else {
+            return .unavailable
+        }
+        switch presentation {
+        case .empty:
+            return .awaitingFirstMessage
+        case .unavailable(let reason) where reason.isAwaitingFirstMessage:
+            return .awaitingFirstMessage
+        default:
+            return .unavailable
+        }
+    }
+
+    private var showsSideChatPanel: Bool {
+        presentationModel.openPanel == .sideChat && canShowSideChat
+    }
+
+    private var showsSideChatButton: Bool {
+        supportsSideChat && !showsSideChatPanel
+    }
+
+    private var sideChatFloatsOverComposer: Bool {
+        horizontalSizeClass != .regular
+    }
+
+    private var showsFullScreenSideChat: Bool {
+        showsSideChatPanel && presentationModel.isSideChatFullScreen
+    }
+
+    private var fullScreenPanelCoversHeader: Bool {
+        switch headerControlPlacement {
+        case .floating: true
+        case .verticalToolbar: !showsSidebarToggle
+        case .horizontalToolbar: false
+        }
+    }
+
+    private var fullScreenPanelShowsTopEdge: Bool {
+        fullScreenPanelCoversHeader && topInset > 0
+    }
+
+    private var fullScreenPanelTop: CGFloat {
+        if fullScreenPanelShowsTopEdge { return 0 }
+        return fullScreenPanelCoversHeader ? max(0, backHeaderTop - topInset) : headerObstruction + 12
+    }
+
+    private var cardTop: CGFloat { headerObstruction + 8 }
+
+    private var sideChatCardWidth: CGFloat { sideChatFloatsOverComposer ? .infinity : 420 }
+
+    private var sideChatWidths: ChatSideChatWidths {
+        ChatSideChatWidths(
+            card: min(sideChatCardWidth, sideChatFullWidth), fullScreen: sideChatFullWidth,
+            isFullScreen: presentationModel.isSideChatFullScreen)
+    }
+
+    private var sideChatSideMargin: CGFloat { sideChatFloatsOverComposer ? 12 : 16 }
+
+    private var sideChatScreenMargins: EdgeInsets {
+        EdgeInsets(
+            top: topInset + fullScreenPanelTop,
+            leading: sideChatSideMargin + (surfaceEdges.contains(.leading) ? sideSafeArea.leading : 0),
+            bottom: 8 + (sceneWindow?.bottomSafeAreaInset ?? mountedWindow.bottomSafeAreaInset ?? 0),
+            trailing: sideChatSideMargin + (surfaceEdges.contains(.trailing) ? sideSafeArea.trailing : 0))
+    }
+
+    private var sideChatCoversComposer: Bool {
+        guard showsSideChatPanel else { return false }
+        return presentationModel.isSideChatFullScreen || sideChatCardCoversComposer
+    }
+
+    private var sideChatCardCoversComposer: Bool {
+        sideChatFloatsOverComposer || (presentationModel.keyboardServesSideChat && keyboardInset.height > 0)
+    }
+
+    private func sideChatPanel(over bottomChromeHeight: CGFloat) -> some View {
+        let isFullScreen = presentationModel.isSideChatFullScreen
+        let restingInset = sideChatFloatsOverComposer ? 0 : composerKeyboardLayout.contentInset
+        let followsKeyboard =
+            sideChatFloatsOverComposer || presentationModel.composerKeyboardPresentation != .tools
+        return ChatPanelInset(
+            bottom: 8 + (sideChatCoversComposer || sideChatFloatsOverComposer ? 0 : bottomChromeHeight),
+            scale: displayScale
+        ) {
+            ZStack(alignment: .bottomLeading) {
+                if showsSideChatPanel, let chat {
+                    ChatPanelLift(
+                        pull: presentationModel.sideChatPull, isFullScreen: isFullScreen,
+                        placement: {
+                            ChatSideChatPlacement(
+                                growth: isFullScreen ? 1 : 0,
+                                cardRise: isFullScreen && !sideChatCardCoversComposer ? bottomChromeHeight : 0,
+                                lift: $0, cardWidth: sideChatCardWidth,
+                                cardHeight: sideChatFloatsOverComposer ? 520 : 560, cardTop: topInset + cardTop,
+                                fullScreenTop: topInset + fullScreenPanelTop, scale: displayScale)
+                        }
+                    ) {
+                        ChatSideChatPanel(
+                            thread: chat.sideChat,
+                            heldReason: sideChatHeldReason,
+                            isSending: presentationModel.isSendingSideQuestion,
+                            composer: session.sideQuestion,
+                            staging: session.sideQuestionStaging,
+                            actions: sideChatActions,
+                            buttonLayout: console.composerButtons.layout(for: agent.hostID),
+                            notice: presentationModel.sideChatNotice,
+                            focusesOnAppear: presentationModel.focusesSideChatOnOpen,
+                            isKeyboardUp: keyboardIsUp,
+                            isFullScreen: isFullScreen,
+                            showsTopEdge: fullScreenPanelShowsTopEdge,
+                            screenMargins: sideChatScreenMargins,
+                            widths: sideChatWidths,
+                            keyboardLift: { [keyboardInset] in
+                                keyboardInset.keyboardLift(restingInset: restingInset, isEnabled: followsKeyboard)
+                            },
+                            pull: presentationModel.sideChatPull,
+                            textSize: ChatTextSettings.size(system: dynamicTypeSize, offset: textSizeOffset),
+                            font: chatFont,
+                            didFocus: { presentationModel.keyboardServesSideChat = true },
+                            didEdit: { presentationModel.sideChatNotice = nil },
+                            send: { Task { await askSideQuestion() } },
+                            stop: { Task { await stopSideQuestion() } },
+                            clear: { Task { await clearSideChat() } },
+                            setFullScreen: { setSideChatFullScreen($0) },
+                            collapse: { setSideChatOpen(false) })
+                    }
+                    .transition(sideChatTransition(over: bottomChromeHeight))
+                    .onChange(of: chat.sideChat.unreadCount, initial: true) { _, count in
+                        if count > 0 { chat.markSideChatRead() }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+            .onGeometryChange(for: CGFloat.self) { [displayScale] in $0.size.width.snapped(to: displayScale) } action: {
+                sideChatFullWidth = $0
+            }
+            .padding(.horizontal, sideChatSideMargin)
+        }
+        .animation(reduceMotion ? nil : ChatPanelMotion.spring, value: sideChatCoversComposer)
+        .keyboardLiftPadding(keyboardInset, restingInset: restingInset, isEnabled: followsKeyboard)
+        .background {
+            if showsFullScreenSideChat, fullScreenPanelShowsTopEdge {
+                ChatPanelDim(pull: presentationModel.sideChatPull)
+                    .transition(.opacity)
+            }
+        }
+    }
+
+    private func setSideChatFullScreen(_ isFullScreen: Bool) {
+        if isFullScreen { presentationModel.sideChatOverlapsHeader = true }
+        animateSideChat { presentationModel.isSideChatFullScreen = isFullScreen }
+    }
+
+    private func animateSideChat(_ change: () -> Void) {
+        withAnimation(reduceMotion ? nil : ChatPanelMotion.spring, change) {
+            if !showsFullScreenSideChat { presentationModel.sideChatOverlapsHeader = false }
+        }
+    }
+
+    private func sideChatTransition(over bottomChromeHeight: CGFloat) -> AnyTransition {
+        guard !reduceMotion else { return .opacity }
+        let keyboardRaise = max(0, keyboardInset.keyboardRideTarget - keyboardInset.keyboardRideContentInset)
+        let buttonOffset = sideChatFloatsOverComposer ? -bottomChromeHeight : 0
+        let collapsedOffset = sideChatCoversComposer ? keyboardRaise - bottomChromeHeight : 0
+        return .scale(scale: 0.1, anchor: .bottomLeading)
+            .combined(
+                with: .asymmetric(
+                    insertion: .offset(y: buttonOffset).combined(with: .opacity.animation(.easeOut(duration: 0.12))),
+                    removal: .offset(y: collapsedOffset).combined(with: .opacity)))
+    }
+
+    private var sideChatHeldReason: String? {
+        if !isHostConnected { return String(localized: "Waiting for the Host connection") }
+        if agent.agent.status == .blocked { return ComposerRefusal.agentBlocked.message }
+        return nil
+    }
+
+    private func setSideChatOpen(_ open: Bool) {
+        let hasAnswerToRead = chat?.sideChat.isAnswering == true || (chat?.sideChat.unreadCount ?? 0) > 0
+        let isTyping = keyboardIsUp || presentationModel.composerKeyboardPresentation == .system
+        presentationModel.focusesSideChatOnOpen =
+            open && isTyping && !hasAnswerToRead && sideChatHeldReason == nil
+        if open {
+            if !presentationModel.focusesSideChatOnOpen {
+                presentationModel.composerKeyboardDismissRequest += 1
+            }
+            presentationModel.isSideChatFullScreen = false
+            presentationModel.sideChatPull.offset = 0
+            if presentationModel.openPanel == .swarm {
+                composer.settleRecipient()
+                foldSwarm()
+            }
+        }
+        if open || keyboardInset.keyboardRideTarget == 0 {
+            presentationModel.keyboardServesSideChat = presentationModel.focusesSideChatOnOpen
+        }
+        if open || presentationModel.openPanel == .sideChat {
+            animateSideChat { presentationModel.openPanel = open ? .sideChat : nil }
+        }
+        if open { chat?.markSideChatRead() }
+    }
+
+    private var sideQuestionPolicy: ComposerDeliveryPolicy? {
+        guard let chat else { return nil }
+        return chatSendPolicy.sideQuestion(program: program, io: chat.screenIO)
+    }
+
+    private func askSideQuestion() async {
+        let draft = session.sideQuestion
+        guard let chat, let policy = sideQuestionPolicy, !presentationModel.isSendingSideQuestion,
+            chat.sideChat.activeEntry == nil, sideChatHeldReason == nil, draft.isDraftReady
+        else { return }
+        let question = draft.composedDraft
+        if let refusal = ChatSideQuestionRules.validate(question) {
+            presentationModel.sideChatNotice = refusal.message
+            return
+        }
+        presentationModel.isSendingSideQuestion = true
+        presentationModel.sideChatNotice = nil
+        defer { presentationModel.isSendingSideQuestion = false }
+        let id = chat.beginSideQuestion(question)
+        let taken = draft.takeDraft()
+        let result = await composer.sendSideQuestion(question, id: id, policy: policy)
+        switch result {
+        case .deliveredViaPrompt, .submittedViaAttach, .deliveredViaAttach, .pressedKey:
+            chat.sideQuestionDidSend(id, messageID: id)
+        case .outcomeUnknown:
+            chat.sideQuestionDidSend(id, messageID: id)
+            chat.syncSideQuestionDelivery([id: .outcomeUnknown])
+        case .refused(let refusal):
+            chat.sideQuestionWasRefused(id)
+            draft.returnDraft(taken)
+            presentationModel.sideChatNotice = refusal.message
+            return
+        case .failed:
+            if case .failed(let detail) = composer.sideQuestionState(id) {
+                chat.sideQuestionDidFail(id, reason: detail)
+            } else {
+                chat.sideQuestionDidFail(id, reason: AgentChatStore.sideQuestionNotTaken)
+            }
+        case .ignored:
+            chat.sideQuestionWasRefused(id)
+            draft.returnDraft(taken)
+            return
+        }
+        draft.discardDraft(taken)
+    }
+
+    private func clearSideChat() async {
+        guard let chat else { return }
+        if let reason = await chat.clearSideChat() {
+            presentationModel.sideChatNotice = reason
+        }
+    }
+
+    private func stopSideQuestion() async {
+        guard let chat, let active = chat.sideChat.activeEntry else { return }
+        if case .failed(let reason) = await chat.stopSideQuestion(active.id) {
+            presentationModel.sideChatNotice = reason
+        }
+    }
+
+    private var sideQuestionDeliveries: [UUID: AgentComposerStore.DeliveryState] {
+        Dictionary(
+            composer.messages.filter(\.isSideQuestion).map { ($0.id, $0.state) },
+            uniquingKeysWith: { _, last in last })
+    }
+
+    private var swarmApprovals: ChatSwarmApprovalFacts {
+        chat?.memberApprovals.facts ?? ChatSwarmApprovalFacts()
+    }
+
+    private var isMemberWaiting: Bool {
+        chat?.memberApprovals.isWaiting == true
+    }
+
+    private var showsMemberCard: Bool {
+        showsChatInput && !showsBlockedCard && chatDeparture == nil && chat?.memberApprovals.form == .card
+    }
+
+    private var swarmApprovalCard: AnyView? {
+        guard let chat, showsMemberCard else { return nil }
+        return AnyView(
+            ChatSwarmApprovalCard(
+                store: chat.memberApprovals,
+                maxHeight: inputCardAllowance,
+                openMember: { [weak chat] member in
+                    openSwarm(.member(member, roundID: chat?.swarm.current?.id))
+                },
+                openTerminal: { showAgentTerminal() }))
+    }
+
+    private var composerFocusRequest: Int {
+        (chat?.blocked.composerFocusRequest ?? 0) + presentationModel.composerFocusRequest
+    }
+
+    private var canShowSwarm: Bool {
+        chat?.swarm.isPresent == true && presentation == .timeline
+    }
+
+    private var swarmIsShown: Bool {
+        presentationModel.openPanel == .swarm && canShowSwarm && !presentationModel.swarmStage.isTight
+    }
+
+    private var showsFullScreenSwarm: Bool {
+        swarmIsShown && presentationModel.isSwarmFullScreen
+    }
+
+    private var swarmHoldsBackSwipe: Bool {
+        swarmIsShown && (presentationModel.isSwarmFullScreen || session.swarmPanel.page != nil)
+    }
+
+    private var swarmCoversPinnedPrompt: Bool {
+        swarmIsShown && (presentationModel.isSwarmFullScreen || presentationModel.swarmStage.coversPinnedPrompt)
+    }
+
+    private var swarmAddressee: String? {
+        presentationModel.openPanel == .swarm && canShowSwarm ? session.swarmPanel.composerRecipient : nil
+    }
+
+    private var keyboardTakesRoom: Bool {
+        presentationModel.composerKeyboardPresentation != .hidden || keyboardInset.keyboardRideTarget > 0
+    }
+
+    private var swarmStrip: ChatSwarmStrip? {
+        guard let chat, canShowSwarm else { return nil }
+        let stage = presentationModel.swarmStage
+        return ChatSwarmStrip(
+            model: chat.swarm,
+            panel: session.swarmPanel,
+            stage: stage,
+            approvals: swarmApprovals,
+            isPanelShown: swarmIsShown,
+            offersActions: isHostConnected && showsChatInput && chatDeparture == nil
+                && !console.isSavedChat(agent.id) && !showsBlockedCard && !showsMemberCard
+                && !composer.voice.showsRecorder,
+            open: { openSwarm(stage.restsAsButton ? .button : .line) },
+            remind: { remind($0) },
+            showApproval: { showApproval(of: nil) })
+    }
+
+    private var swarmPanelLayout: ChatSwarmPanelLayout {
+        ChatSwarmPanelLayout(
+            topInset: topInset,
+            cardTop: cardTop,
+            fullScreenTop: fullScreenPanelTop,
+            showsTopEdge: fullScreenPanelShowsTopEdge,
+            isRegularWidth: horizontalSizeClass == .regular,
+            leadingInset: surfaceEdges.contains(.leading) ? sideSafeArea.leading : 0,
+            trailingInset: surfaceEdges.contains(.trailing) ? sideSafeArea.trailing : 0,
+            buttonLeading: ChatTimelineMetrics.horizontalPadding - ChatMessageJumpControl.hitInset
+                + AgentDetailHeader.controlSize * (showsSideChatButton ? 1.5 : 0.5))
+    }
+
+    @ViewBuilder
+    private var swarmPanelHost: some View {
+        if let strip = swarmStrip {
+            let key = swarmPanelKey(strip)
+            KeyedContent(key: key) {
+                ChatSwarmPanelHost(
+                    strip: strip,
+                    pull: presentationModel.swarmPull,
+                    layout: key.layout,
+                    isFullScreen: key.isFullScreen,
+                    isCondensed: key.isCondensed,
+                    isHostConnected: key.isHostConnected,
+                    isKeyboardUp: key.isKeyboardUp,
+                    takesEscape: key.takesEscape,
+                    pinnedPromptBottom: key.pinnedPromptBottom,
+                    actions: swarmPanelActions,
+                    textSize: key.textSize,
+                    font: key.font,
+                    setFullScreen: { setSwarmFullScreen($0) },
+                    close: { closeSwarm() },
+                    stepBack: { stepBackSwarm() })
+            }
+            .equatable()
+        }
+    }
+
+    private func swarmPanelKey(_ strip: ChatSwarmStrip) -> SwarmPanelKey {
+        SwarmPanelKey(
+            agent: agent,
+            swarm: ObjectIdentifier(strip.model),
+            approvals: strip.approvals,
+            isShown: strip.isPanelShown,
+            offersActions: strip.offersActions,
+            layout: swarmPanelLayout,
+            isFullScreen: presentationModel.isSwarmFullScreen,
+            isCondensed: condensesBackgroundWork,
+            isHostConnected: isHostConnected,
+            isKeyboardUp: keyboardIsUp || presentationModel.composerKeyboardPresentation == .tools,
+            takesEscape: presentationModel.composerKeyboardPresentation == .hidden
+                && !presentationModel.isPresentingModal(
+                    certRenewalPendingManualPaste: certRenewal.pendingManualPaste != nil),
+            pinnedPromptBottom: pinnedPromptHeight > 0 ? headerObstruction + pinnedPromptHeight : nil,
+            textSize: ChatTextSettings.size(system: dynamicTypeSize, offset: textSizeOffset),
+            font: chatFont,
+            missingOutputText: missingOutputText,
+            offersFiles: showFiles != nil,
+            offersPorts: portPreview != nil)
+    }
+
+    private var swarmPanelActions: ChatSwarmPanelActions {
+        ChatSwarmPanelActions(
+            timeline: timelineActions,
+            loadConversation: { [weak chat] conversationID, isWorking, loadsEarlier in
+                guard let chat else { return .failure(.gone) }
+                return await chat.loadSwarmConversation(
+                    conversationID: conversationID, isWorking: isWorking, loadsEarlier: loadsEarlier)
+            },
+            loadOutput: { [weak chat] conversationID, tool in
+                guard let chat else { return .failure(.gone) }
+                return await chat.loadSwarmConversationOutput(conversationID: conversationID, tool: tool)
+            },
+            relaying: { relaying(to: $0) },
+            remind: { remind($0) },
+            showApproval: { showApproval(of: $0) },
+            openImage: { openPanelImage($0, placeholder: $1) },
+            hideKeyboard: { leaveComposer() })
+    }
+
+    private func relaying(to member: String) -> [ChatSwarmRelayed] {
+        guard let chat else { return [] }
+        let relays = chat.swarmRelays
+        let echoes = pendingEchoes.compactMap { echo -> ChatSwarmRelayed? in
+            guard let relay = ChatSwarmRelay(prompt: echo.text, swarm: chat.swarm), relay.member == member,
+                !relays.contains(relay)
+            else { return nil }
+            return ChatSwarmRelayed(
+                message: relay.message, trouble: ChatSwarmRelay.isOnItsWay(echo.state) ? nil : echo.state)
+        }
+        return relays.filter { $0.member == member }.map { ChatSwarmRelayed(message: $0.message) } + echoes
+    }
+
+    private func openPanelImage(_ shot: ChatSwarmShot, placeholder: UIImage?) {
+        guard ChatImageLink.mediaKind(for: shot.path) == .image else {
+            timelineActions.previewFile?(shot.path, nil)
+            return
+        }
+        presentationModel.dismissComposerKeyboard()
+        presentationModel.previewedImage = ChatPanelImage(
+            path: shot.path, caption: shot.caption, placeholder: placeholder)
+    }
+
+    private func openSwarm(_ target: ChatSwarmPanelState.Target) {
+        guard let chat, canShowSwarm else { return }
+        let stage = presentationModel.swarmStage
+        let isOpen = presentationModel.openPanel == .swarm
+        if isOpen, stage.isTight {
+            presentationModel.dismissComposerKeyboard()
+            if target == .line || target == .button { return }
+        }
+        session.claimSwarmPanel(for: chat.swarm.id)
+        session.swarmPanel.open(target, swarm: chat.swarm, line: swarmStrip?.line(at: .now))
+        guard !isOpen else { return }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        if presentationModel.openPanel == .sideChat { setSideChatOpen(false) }
+        composer.settleRecipient()
+        let isTight = keyboardTakesRoom && stage.isCramped
+        if isTight { presentationModel.dismissComposerKeyboard() }
+        presentationModel.isSwarmFullScreen = false
+        presentationModel.swarmPull.offset = 0
+        animateSwarm {
+            stage.open(fromLine: target == .line)
+            stage.isTight = isTight
+            presentationModel.openPanel = .swarm
+        }
+        ChatSwarmSeenStore.shared.markSeen(chat.swarm)
+    }
+
+    private func closeSwarm() {
+        guard presentationModel.openPanel == .swarm else { return }
+        let dropsKeyboard = keyboardTakesRoom && !composer.hasDraftContent
+        leaveComposer()
+        foldSwarm(fadesAway: dropsKeyboard)
+    }
+
+    private func foldSwarm(fadesAway: Bool = false) {
+        guard presentationModel.openPanel == .swarm else { return }
+        var rest = ChatSwarmRestingForm.none
+        if let swarm = chat?.swarm, swarm.isPresent {
+            let panel = session.swarmPanel
+            panel.close(swarm: swarm, facts: swarmApprovals)
+            ChatSwarmSeenStore.shared.markSeen(swarm)
+            rest = ChatSwarmPresentation.restingForm(
+                swarm, approvals: swarmApprovals, acknowledged: panel.acknowledged)
+        }
+        animateSwarm {
+            presentationModel.swarmStage.close(into: rest, fadesAway: fadesAway)
+            presentationModel.openPanel = nil
+        }
+    }
+
+    private func stepBackSwarm() {
+        if !session.swarmPanel.stepBack() { closeSwarm() }
+    }
+
+    private func setSwarmFullScreen(_ isFullScreen: Bool) {
+        withAnimation(reduceMotion ? nil : ChatPanelMotion.spring) {
+            presentationModel.isSwarmFullScreen = isFullScreen
+        }
+    }
+
+    private func settleSwarmRoom() {
+        let stage = presentationModel.swarmStage
+        let isTight = presentationModel.openPanel == .swarm
+            && (keyboardTakesRoom && stage.isCramped || stage.isTight && composer.isCheckingSendToAgent)
+        let isShort = keyboardTakesRoom && verticalSizeClass == .compact
+        guard stage.isTight != isTight || stage.isShort != isShort else { return }
+        animateSwarm {
+            stage.isShort = isShort
+            if stage.isTight != isTight { stage.squeeze(isTight) }
+        }
+    }
+
+    private func animateSwarm(_ change: () -> Void) {
+        withAnimation(reduceMotion ? .easeOut(duration: 0.15) : ChatPanelMotion.spring, change)
+    }
+
+    private func leaveComposer() {
+        composer.settleRecipient()
+        if !composer.hasDraftContent { presentationModel.dismissComposerKeyboard() }
+    }
+
+    private func swarmPageDidClose() {
+        if swarmIsShown { leaveComposer() }
+    }
+
+    private func swarmReminderDidEnd() {
+        presentationModel.pendingReminder = nil
+        composer.withdrawPrefill()
+    }
+
+    private func remind(_ reminder: ChatSwarmReminder) {
+        guard let chat, showsChatInput, !showsBlockedCard, !console.isSavedChat(agent.id) else { return }
+        if showsMemberCard {
+            presentationModel.memberCardTookKeyboard = true
+            chat.memberApprovals.putAside()
+        }
+        presentationModel.pendingReminder = reminder
+        composer.prefill(reminder.message, member: reminder.member)
+    }
+
+    private func showApproval(of member: String?) {
+        guard let chat, showsChatInput, !showsBlockedCard, chat.memberApprovals.isWaiting else { return }
+        if presentationModel.composerKeyboardPresentation == .system {
+            presentationModel.memberCardTookKeyboard = true
+        }
+        chat.memberApprovals.show(member: member)
+    }
+
+    private func chatDidSend(_ send: AgentComposerStore.ChatSend) {
+        let reminder = presentationModel.pendingReminder
+        if !composer.isPrefillUntouched { presentationModel.pendingReminder = nil }
+        guard let member = send.member else { return foldSwarm(fadesAway: keyboardTakesRoom) }
+        if reminder?.kind == .unanswered, reminder?.member == member {
+            chat?.memberApprovals.forgetExpired(member: member)
+        }
+        if presentationModel.openPanel == .swarm, session.swarmPanel.composerRecipient == member {
+            session.swarmPanel.followConversation()
+        }
+    }
+
+    private func opensSwarmBoard(_ draft: String) -> Bool {
+        guard program == .agy, canShowSwarm, ChatSendRules.opensSwarmBoard(draft) else { return false }
+        presentationModel.dismissComposerKeyboard()
+        openSwarm(.messages)
+        return true
+    }
+
+    private var conversationUnderComposer: some View {
         conversation
-        .overlay(alignment: .bottom) { floatingTimelineControls }
+        .accessibilityHidden(showsFullScreenSideChat || showsFullScreenSwarm)
+        .overlay(alignment: .bottom) {
+            floatingTimelineControls
+                .modifier(
+                    CoveredByChatPanel(
+                        isCovered: swarmIsShown || showsFullScreenSideChat || conversationRoom != .ample
+                            || (showsSideChatPanel && sideChatFloatsOverComposer)))
+        }
+        .onChange(of: keyboardInset.keyboardRideTarget > 0) { _, isRising in
+            if !isRising { presentationModel.keyboardServesSideChat = false }
+        }
+        .onChange(of: presentationModel.composerKeyboardPresentation) { _, presentation in
+            if presentation != .hidden { presentationModel.keyboardServesSideChat = false }
+        }
+        .onChange(of: sideQuestionDeliveries) { _, states in
+            chat?.syncSideQuestionDelivery(states)
+        }
+        .onChange(of: canShowSideChat) { _, canShow in
+            if !canShow, presentationModel.openPanel == .sideChat || presentationModel.focusesSideChatOnOpen {
+                if presentationModel.openPanel == .sideChat { presentationModel.openPanel = nil }
+                presentationModel.focusesSideChatOnOpen = false
+            }
+        }
+        .onChange(of: canShowSwarm) { _, canShow in
+            if !canShow { foldSwarm() }
+        }
+        .onChange(of: keyboardTakesRoom) { settleSwarmRoom() }
+        .onChange(of: verticalSizeClass) { settleSwarmRoom() }
         .overlay(alignment: .bottom) {
             if let whatsNew, offersConversationSwitch, showsChatInput, presentation == .timeline,
                 !showsBlockedCard
@@ -505,24 +1159,44 @@ struct AgentChatSurfaceView: View {
                     store: whatsNew, keyboardInset: keyboardInset,
                     isInputFocused: presentationModel.composerKeyboardPresentation == .system)
                     .padding(.trailing, edgeHandleReserve)
+                    .modifier(
+                        CoveredByChatPanel(
+                            isCovered: showsSideChatPanel || swarmIsShown || conversationRoom != .ample))
             }
         }
         .overlay {
             if let workspaceDrawer, !isBackHeaderExpanded {
                 workspaceDrawer.opening(openTerminalOverview).palette(themePalette)
+                    .modifier(CoveredByChatPanel(isCovered: swarmIsShown || conversationRoom != .ample))
             }
         }
+        .overlay { swarmPanelHost }
+    }
+
+    private var chatSurface: some View {
+        conversationUnderComposer
         // Above the staging bar, which stays next to the Composer it feeds.
         .safeAreaInset(edge: .bottom, spacing: 0) {
             backgroundWorkStrip
+                .modifier(CoveredByChatPanel(isCovered: sideChatCoversComposer))
+                .modifier(ReportsBottomChromeHeight())
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             droidRevisionEditor
+                .modifier(CoveredByChatPanel(isCovered: sideChatCoversComposer))
+                .modifier(ReportsBottomChromeHeight())
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            closedPromptNotice
+                .modifier(CoveredByChatPanel(isCovered: sideChatCoversComposer))
+                .modifier(ReportsBottomChromeHeight())
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             ComposerStagingStatusBar(staging: session.staging)
                 .frame(maxWidth: ChatTimelineMetrics.maximumContentWidth)
                 .frame(maxWidth: .infinity)
+                .modifier(CoveredByChatPanel(isCovered: sideChatCoversComposer))
+                .modifier(ReportsBottomChromeHeight())
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             // On the chrome alone: the list keeps its frame and follows through
@@ -537,17 +1211,31 @@ struct AgentChatSurfaceView: View {
             if showsChatInput {
                 KeyedContent(key: composerChromeKey) { composerChrome }
                     .equatable()
+                    .geometryGroup()
+                    .modifier(
+                        CoveredByChatPanel(
+                            isCovered: sideChatCoversComposer,
+                            isFocused: presentationModel.composerKeyboardPresentation == .system))
+                    .modifier(ReportsBottomChromeHeight())
                     .environment(\.chatDepartureStatus, departureStatus)
                     // Its own background, so the fade rides every change of the
                     // Composer's place and height with it: the keyboard, the
                     // input's fold, the strip of work folding over it.
                     .background {
-                        ChatBottomFade(color: themeColors.background)
+                        ChatBottomFade(color: themeColors.background, isSolid: sideChatCoversComposer)
                             .ignoresSafeArea(.container, edges: .horizontal)
+                            .opacity(showsFullScreenSwarm ? 0 : 1)
                     }
                     .keyboardLiftPadding(
                         keyboardInset, restingInset: composerKeyboardLayout.contentInset,
                         isEnabled: presentationModel.composerKeyboardPresentation != .tools)
+                    .onGeometryChange(for: Bool.self) { [cardTop] proxy in
+                        proxy.frame(in: .named(ChatSwarmStage.space)).minY - 8 - cardTop
+                            < ChatSwarmStage.minimumRoom
+                    } action: { isCramped in
+                        presentationModel.swarmStage.isCramped = isCramped
+                        settleSwarmRoom()
+                    }
             }
         }
         // The Composer's fold and the condensed background work change the
@@ -575,7 +1263,7 @@ struct AgentChatSurfaceView: View {
                         TerminalSkillsContext(store: store) { presentationModel.sharedModals.viewingSkill = $0 }
                     },
                     snippets: terminal.snippets,
-                    manageSnippets: { presentationModel.sharedModals.isManagingSnippets = true },
+                    manageSnippets: { presentationModel.sharedModals.present(\.isManagingSnippets) },
                     agentKeys: isCheckedAntigravity ? nil : session.agentKeys,
                     height: composerKeyboardLayout.availableToolsHeight)
                 .opacity(isToolsShown ? 1 : 0)
@@ -585,30 +1273,21 @@ struct AgentChatSurfaceView: View {
                 .accessibilityHidden(!isToolsShown)
             }
         }
+        .frame(
+            minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity,
+            alignment: isRevisionFocused ? .top : .bottom)
+        .coordinateSpace(.named(ChatSwarmStage.space))
         .padding(.top, topInset)
-        .overlay(alignment: .top) {
-            KeyedContent(key: headerChromeKey) {
-                AgentDetailHeader(
-                    palette: themePalette,
-                    isExpanded: $isBackHeaderExpanded,
-                    onBack: showsBackButton && !usesVerticalToolbar ? { dismiss() } : nil,
-                    actions: backHeaderActions,
-                    agentActions: composerActions,
-                    surfaceSwitch: terminalSurfaceSwitch,
-                    title: AgentDetailHeaderTitle(agent, sessionID: chatSessionID),
-                    status: headerStatus,
-                    recoverStatus: { chat?.retry() },
-                    sessionSettings: sessionSettings,
-                    sessionControls: sessionControls,
-                    controlPlacement: headerControlPlacement)
-            }
-            .equatable()
-            .padding(.horizontal, 12)
-            .padding(.top, backHeaderTop)
-            .onChange(of: isBackHeaderExpanded) { _, expanded in
-                if expanded, (sessionSettings?.model ?? "").isEmpty {
-                    Task { await readSessionSettingsFromScreen() }
-                }
+        .overlayPreferenceValue(ChatBottomChromeHeight.self) { height in
+            ZStack(alignment: .top) {
+                backHeader
+                    .modifier(
+                        CoveredByChatPanel(
+                            isCovered: showsFullScreenSwarm && fullScreenPanelCoversHeader || composerCoversHeader))
+                    .accessibilityHidden(showsFullScreenSideChat && fullScreenPanelCoversHeader)
+                    .zIndex(presentationModel.sideChatOverlapsHeader && fullScreenPanelCoversHeader ? 0 : 2)
+                sideChatPanel(over: height)
+                    .zIndex(1)
             }
         }
         .onWindowControlsHeightChange { windowControlsHeight = $0 }
@@ -634,7 +1313,7 @@ struct AgentChatSurfaceView: View {
                 .ignoresSafeArea(.all, edges: surfaceEdges)
         }
         .ignoresSafeArea(.container, edges: .top)
-        .interactivePopGestureEnabled(showsBackButton)
+        .interactivePopGestureEnabled(showsBackButton && !showsFullScreenSideChat && !swarmHoldsBackSwipe)
         .detailHeaderNavigationBar(headerControlPlacement)
         .detailHeaderBarControls(
             headerControlPlacement,
@@ -645,6 +1324,32 @@ struct AgentChatSurfaceView: View {
             surfaceSwitch: terminalSurfaceSwitch,
             onBack: showsBackButton && usesVerticalToolbar ? { dismiss() } : nil)
         .prioritizesVerticalDetailToolbar()
+    }
+
+    private var backHeader: some View {
+        KeyedContent(key: headerChromeKey) {
+            AgentDetailHeader(
+                palette: themePalette,
+                isExpanded: $isBackHeaderExpanded,
+                onBack: showsBackButton && !usesVerticalToolbar ? { dismiss() } : nil,
+                actions: backHeaderActions,
+                agentActions: composerActions,
+                surfaceSwitch: terminalSurfaceSwitch,
+                title: AgentDetailHeaderTitle(agent, sessionID: chatSessionID),
+                status: headerStatus,
+                recoverStatus: { chat?.retry() },
+                sessionSettings: sessionSettings,
+                sessionControls: sessionControls,
+                controlPlacement: headerControlPlacement)
+        }
+        .equatable()
+        .padding(.horizontal, 12)
+        .padding(.top, backHeaderTop)
+        .onChange(of: isBackHeaderExpanded) { _, expanded in
+            if expanded, (sessionSettings?.model ?? "").isEmpty {
+                Task { await readSessionSettingsFromScreen() }
+            }
+        }
     }
 
     /// Over the list's bottom edge, which keeps the floating controls' bottom
@@ -660,6 +1365,9 @@ struct AgentChatSurfaceView: View {
             onArtifactHeightChange: { height in
                 if artifactControlHeight != height { artifactControlHeight = height }
             },
+            showsSideChat: showsSideChatButton,
+            openSideChat: { setSideChatOpen(true) },
+            swarm: swarmStrip,
             collapse: { presentationModel.collapseRequest += 1 },
             openArtifacts: {
                 presentationModel.composerKeyboardDismissRequest += 1
@@ -705,7 +1413,9 @@ struct AgentChatSurfaceView: View {
                 bottomEdge: bottomEdge,
                 collapseControlClearance: collapseControlHeight,
                 jumpControlClearance: AgentDetailHeader.controlSize,
-                artifactControlClearance: artifactControlHeight,
+                artifactControlClearance: max(
+                    artifactControlHeight,
+                    supportsSideChat || chat?.swarm.isPresent == true ? AgentDetailHeader.controlSize : 0),
                 entryJumpRequest: presentationModel.entryJumpRequest,
                 pinnedPromptHeight: pinnedPromptHeight,
                 trailingReserve: edgeHandleReserve,
@@ -747,10 +1457,14 @@ struct AgentChatSurfaceView: View {
                 trailingReserve: edgeHandleReserve,
                 textSize: ChatTextSettings.size(system: dynamicTypeSize, offset: textSizeOffset),
                 font: chatFont)
+                .modifier(CoveredByChatPanel(isCovered: swarmCoversPinnedPrompt || conversationRoom != .ample))
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { pinnedPromptHeight = $0 }
                 .padding(.top, headerObstruction)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .top)
+        .onGeometryChange(for: ConversationRoom.self) { [headerObstruction, displayScale] proxy in
+            ConversationRoom(height: proxy.size.height.snapped(to: displayScale), below: headerObstruction)
+        } action: { conversationRoom = $0 }
         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { edge in
             bottomEdge.update(
                 edge: edge, keyboardLift: keyboardLift,
@@ -764,6 +1478,27 @@ struct AgentChatSurfaceView: View {
     private var hidesConversation: Bool {
         if case .unavailable(let reason) = presentation { return reason.hidesConversation }
         return false
+    }
+
+    private enum ConversationRoom {
+        case ample
+        case tight
+        case none
+
+        init(height: CGFloat, below headerObstruction: CGFloat) {
+            self =
+                if height >= headerObstruction + AgentDetailHeader.controlSize {
+                    .ample
+                } else if height >= headerObstruction - 12 {
+                    .tight
+                } else {
+                    .none
+                }
+        }
+    }
+
+    private var composerCoversHeader: Bool {
+        conversationRoom == .none && keyboardTakesRoom && !presentationModel.keyboardServesSideChat
     }
 
     /// Hides the timeline and keeps touches off it, without rebuilding it,
@@ -1054,6 +1789,7 @@ struct AgentChatSurfaceView: View {
     private struct TimelineFeed: Equatable {
         var generation: Int
         var revision: Int
+        var turnsRevision: Int
         var older: ChatOlderHistory
         var pending: [ChatPendingEcho]
         /// Blocked card answers the entries can't show by themselves.
@@ -1070,8 +1806,8 @@ struct AgentChatSurfaceView: View {
         defer { PerfTrace.end(span) }
         guard let chat else {
             return TimelineFeed(
-                generation: 0, revision: 0, older: .reachedStart, pending: [], history: BlockedHistory(),
-                outputs: ChatToolOutputs(), shellCommands: ChatShellCommandHistory(),
+                generation: 0, revision: 0, turnsRevision: 0, older: .reachedStart, pending: [],
+                history: BlockedHistory(), outputs: ChatToolOutputs(), shellCommands: ChatShellCommandHistory(),
                 signals: ChatTurnSignals(), isReady: false)
         }
         let conversation = chat.conversation
@@ -1086,8 +1822,8 @@ struct AgentChatSurfaceView: View {
             olderAwaitsUser: conversation.olderAwaitsUser || conversation.seeksLatestPrompt)
         return TimelineFeed(
             generation: chat.conversationGeneration, revision: conversation.revision,
-            older: conversation.older, pending: pending, history: chat.blocked.history, outputs: chat.outputs,
-            shellCommands: chat.shellCommands,
+            turnsRevision: chat.timelineTurnsRevision, older: conversation.older, pending: pending,
+            history: chat.blocked.history, outputs: chat.outputs, shellCommands: chat.shellCommands,
             signals: signals, isReady: isReady)
     }
 
@@ -1104,6 +1840,10 @@ struct AgentChatSurfaceView: View {
                 guard let chat else { throw ChatImagePreviewError.unavailable }
                 return try await chat.readImage(at: path)
             },
+            findImage: { [weak chat] path, earlier in
+                guard let chat else { throw ChatImagePreviewError.unavailable }
+                return try await chat.findImage(path, after: earlier)
+            },
             previewFile: { [weak chat] path, title in
                 guard let chat else { return }
                 let files = chat.hostFiles.finishingEachRequest
@@ -1111,11 +1851,18 @@ struct AgentChatSurfaceView: View {
                 let name = RemoteHostPath.lastComponent(of: ChatImagePath.resolve(written, cwd: nil) ?? written)
                 presentationModel.composerKeyboardDismissRequest += 1
                 presentationModel.previewedFile?.discard()
-                presentationModel.previewedFile = HostFilePreview(
+                let preview = HostFilePreview(
                     path: path, name: name, displayTitle: title, size: nil, modified: nil,
                     files: files, hostID: agent.hostID, openedBy: agent.agent.terminalID,
                     cache: console.hostFileCache, pace: presentationModel.previewPace,
-                    resolvePath: { try await chat.resolveHostPath(written, files: files) })
+                    resolvePath: { try await chat.resolveHostPath(written, files: files) },
+                    openFolder: { folder in
+                        presentationModel.previewedFile?.discard()
+                        presentationModel.previewedFile = nil
+                        showFolder?(folder)
+                    })
+                presentationModel.previewedFile = preview
+                preview.openBeforeShowing(waitingAtMost: .milliseconds(500))
             },
             offersFiles: showFiles != nil,
             thumbnails: chat?.thumbnails,
@@ -1127,7 +1874,8 @@ struct AgentChatSurfaceView: View {
             },
             collapseAvailabilityChanged: { floatingControls.canCollapseTrajectory = $0 },
             previousMessageAvailabilityChanged: { floatingControls.canJumpToPreviousMessage = $0 },
-            pinnedPromptChanged: { floatingControls.pinnedPrompt = $0.flatMap(ChatPinnedPrompt.init(row:)) })
+            pinnedPromptChanged: { floatingControls.pinnedPrompt = $0.flatMap(ChatPinnedPrompt.init(row:)) },
+            openSwarm: { openSwarm($0) })
     }
 
     /// What an expanded row whose output was never read says until it can
@@ -1176,7 +1924,7 @@ struct AgentChatSurfaceView: View {
     }
 
     private var sendRules: ChatSendRules {
-        ChatSendRules(program: program, commands: commands)
+        ChatSendRules(program: program, commands: commands, sideChatAvailability: sideChatAvailability)
     }
 
     private var sendPolicy: ComposerDeliveryPolicy {
@@ -1231,6 +1979,7 @@ struct AgentChatSurfaceView: View {
             isAlreadyConfirmed: { [chatStore, composerStore] in
                 guard let id = ComposerDeliveryVerificationContext.messageID else { return false }
                 return composerStore.isMessageConfirmed(id) || chatStore?.isSendRecorded(id) == true
+                    || chatStore?.isSideQuestionObserved(id) == true
             },
             confirmNotDeliveredDelay: DeliveryCheck.confirmNotDeliveredDelay,
             pressKeys: { [chatStore] keys, stillShows in
@@ -1241,15 +1990,14 @@ struct AgentChatSurfaceView: View {
         if let chatStore, chatStore.tracksConversationDraft, !program.pinsComposerToSession {
             policy.shownDraftOwner = { chatStore.composerSessionID }
         }
-        if offersConversationSwitch {
-            let switchRules = sendRules
-            policy.opensPicker = { draft in
-                guard case .command(let command, let arguments) = switchRules.read(draft),
-                    command.kind == .conversationSwitch
-                else { return false }
-                presentationModel.conversationSwitch = ChatSwitchRequest(query: arguments)
-                return true
-            }
+        let switchRules = offersConversationSwitch ? sendRules : nil
+        policy.opensPicker = { draft in
+            if opensSwarmBoard(draft) { return true }
+            guard let switchRules, case .command(let command, let arguments) = switchRules.read(draft),
+                command.kind == .conversationSwitch
+            else { return false }
+            presentationModel.conversationSwitch = ChatSwitchRequest(query: arguments)
+            return true
         }
         if program == .amp {
             let connection = chatStore?.ampConnection
@@ -1477,6 +2225,15 @@ struct AgentChatSurfaceView: View {
         }
     }
 
+    private var settingsActivity: @MainActor () -> ChatAgentActivity {
+        let activity = agentActivity
+        let isAgy = program == .agy
+        return {
+            let current = activity()
+            return isAgy && current == .unknown ? .idle : current
+        }
+    }
+
     private var readRawAgentScreen: @MainActor () async throws -> ANSIScreen {
         let paneID = agent.agent.paneID
         let hostID = agent.hostID
@@ -1568,10 +2325,7 @@ struct AgentChatSurfaceView: View {
 
     private var composerChromeKey: ComposerChromeKey {
         let showsBlocked = showsBlockedCard
-        let blockedAllowance: CGFloat =
-            showsBlocked
-            ? max(120, (surfaceHeight - composerKeyboardLayout.contentInset) * 0.4 - backgroundWorkHeight)
-            : 0
+        let showsMember = showsMemberCard
         return ComposerChromeKey(
             agent: agent,
             program: program,
@@ -1584,17 +2338,30 @@ struct AgentChatSurfaceView: View {
             capabilities: console.capabilities(for: agent.hostID),
             sessionSettings: sessionSettings,
             isSessionControlsEnabled: isSessionControlsEnabled,
+            isModelControlsEnabled: isModelControlsEnabled,
+            pendingModel: session.settingOverrides.pendingModel,
+            pendingEffort: session.settingOverrides.pendingEffort,
             switchingSettingRaw: switchingSetting?.rawValue,
             allowsBypassPermissions: session.settingOverrides.allowsBypassPermissions,
             agyModelsCount: presentationModel.agyModels.count,
             codexChoicesCount: codexModelCatalog.choices.count,
             showsBlockedCard: showsBlocked,
-            blockedAllowance: blockedAllowance,
+            showsMemberCard: showsMember,
+            cardAllowance: showsBlocked || showsMember ? inputCardAllowance : 0,
+            isMemberWaiting: isMemberWaiting,
+            addressee: swarmAddressee,
+            offersEscape: swarmIsShown,
             keyboardPresentation: presentationModel.composerKeyboardPresentation,
-            focusRequest: chat?.blocked.composerFocusRequest ?? 0,
+            focusRequest: composerFocusRequest,
             keyboardDismissRequest: presentationModel.composerKeyboardDismissRequest,
             keyboardIsLeaving: keyboardIsLeaving,
-            supportsCommandMode: supportsCommandMode)
+            supportsCommandMode: supportsCommandMode,
+            sideChatAvailability: sideChatAvailability,
+            composerButtons: console.composerButtons.layout(for: agent.hostID),
+            sendToTargets: console.capabilities(for: agent.hostID).composerSend
+                ? console.sendToTargets(for: agent)
+                : [],
+            offersMentions: chat?.swarm.isPresent != true)
     }
 
     private var composerStatus: AgentStatus {
@@ -1640,14 +2407,20 @@ struct AgentChatSurfaceView: View {
             commandSendPolicy: supportsCommandMode ? { commandSendPolicy } : nil,
             commandMenu: commands,
             openAgentTerminal: { showAgentTerminal() },
-            inputReplacement: blockedCard,
-            focusRequest: chat?.blocked.composerFocusRequest ?? 0,
+            inputReplacement: blockedCard ?? swarmApprovalCard,
+            focusRequest: composerFocusRequest,
             keyboardDismissRequest: presentationModel.composerKeyboardDismissRequest,
             collapsesWithoutKeyboard: true,
             keyboardIsLeaving: keyboardIsLeaving,
             floatsOverConversation: true,
-            interrupt: stopInterrupt,
-            supportsCommandMode: supportsCommandMode)
+            interrupt: isMemberWaiting ? nil : stopInterrupt,
+            supportsCommandMode: supportsCommandMode,
+            buttonLayout: console.composerButtons.layout(for: hostID),
+            sendTo: composerSendTo,
+            modelButtons: composerModelButtons,
+            addressee: swarmAddressee,
+            statusOverride: isMemberWaiting && isHostConnected && composerStatus != .blocked ? .blocked : nil,
+            onEscape: swarmIsShown ? { stepBackSwarm() } : nil)
         .frame(maxWidth: ChatTimelineMetrics.maximumContentWidth)
         .frame(maxWidth: .infinity)
     }
@@ -1909,7 +2682,7 @@ struct AgentChatSurfaceView: View {
             && !isSwitchingSetting
             && !isComposerSending
             && !session.agentKeys.isRunningQueuedWork
-            && agentActivity() == .idle
+            && settingsActivity() == .idle
     }
 
     private enum PendingSettingsReadiness {
@@ -1933,7 +2706,7 @@ struct AgentChatSurfaceView: View {
             !isSwitchingSetting,
             !isComposerSending,
             !session.agentKeys.isRunningQueuedWork,
-            agentActivity() == .idle
+            settingsActivity() == .idle
         else { return .waiting }
         return .ready
     }
@@ -2105,7 +2878,7 @@ struct AgentChatSurfaceView: View {
                     !overrides.isSwitchingConversation,
                     !isComposerSending,
                     !session.agentKeys.isRunningQueuedWork,
-                    agentActivity() == .idle
+                    settingsActivity() == .idle
                 else {
                     shouldRetryWhenIdle = true
                     return
@@ -2513,7 +3286,7 @@ struct AgentChatSurfaceView: View {
         generation: Int,
         chat: AgentChatStore
     ) async -> InputBoxReadiness {
-        let activity = agentActivity
+        let activity = settingsActivity
         for attempt in 0..<4 {
             guard !Task.isCancelled, isOnStage(), chat.conversationGeneration == generation,
                 console.isHostReadyForInput(agent.hostID)
@@ -2527,6 +3300,10 @@ struct AgentChatSurfaceView: View {
             guard currentActivity == .idle, !isComposerSending, !session.agentKeys.isRunningQueuedWork,
                 !session.settingOverrides.isSwitchingConversation
             else { return .retryWhenIdle }
+            if program == .agy, AgyScreen(screen).showsRunningTurn {
+                try? await Task.sleep(for: .seconds(1))
+                return .retryWhenIdle
+            }
             switch PreSendGate.check(screen, program: program, activity: currentActivity) {
             case .send:
                 return .ready(screen)
@@ -2616,7 +3393,7 @@ struct AgentChatSurfaceView: View {
         _ command: String, kind: AgyScreen.SettingCommand
     ) async -> SettingCommandOutcome<(label: String, footer: AgyScreen.FooterModel?)> {
         guard let chat else { return .failed }
-        let activity = agentActivity
+        let activity = settingsActivity
         guard activity() == .idle, !isComposerSending, !session.agentKeys.isRunningQueuedWork else {
             return .retryWhenIdle
         }
@@ -2879,14 +3656,15 @@ struct AgentChatSurfaceView: View {
         return AnyView(
             BlockedCardView(
                 store: chat.blocked,
-                // Leaves the conversation room above, keyboard up or not;
-                // the Background Work line comes out of the card's share.
-                maxHeight: max(
-                    120, (surfaceHeight - composerKeyboardLayout.contentInset) * 0.4 - backgroundWorkHeight),
+                maxHeight: inputCardAllowance,
                 openTerminal: { showAgentTerminal() })
                 // The paths a question names open as a message's do.
                 .environment(\.chatFileOpener, actions.offersFiles ? actions.previewFile : nil)
                 .environment(\.chatImageOpener, cardImageOpener(actions)))
+    }
+
+    private var inputCardAllowance: CGFloat {
+        max(120, (surfaceHeight - composerKeyboardLayout.contentInset) * 0.4 - backgroundWorkHeight)
     }
 
     /// Opens an image or video a Blocked card's question names. A video goes
@@ -2894,6 +3672,31 @@ struct AgentChatSurfaceView: View {
     private func cardImageOpener(_ actions: ChatTimelineActions) -> ChatImageOpener? {
         guard actions.offersFiles, let previewFile = actions.previewFile else { return nil }
         return ChatImageOpener { path, title in previewFile(path, title) }
+    }
+
+    @ViewBuilder
+    private var closedPromptNotice: some View {
+        if let blocked = chat?.blocked, let notice = blocked.closedPromptNotice, !showsBlockedCard {
+            Button {
+                blocked.dismissClosedPromptNotice()
+            } label: {
+                Label(notice, systemImage: "exclamationmark.circle")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 16)
+            .padding(.bottom, 6)
+            .accessibilityIdentifier("chat.closed-prompt-notice")
+            .task {
+                try? await Task.sleep(for: .seconds(8))
+                if !Task.isCancelled { blocked.dismissClosedPromptNotice() }
+            }
+        }
     }
 
     private var droidRevisionEditor: some View {
@@ -2904,6 +3707,7 @@ struct AgentChatSurfaceView: View {
                 VStack(alignment: .leading) {
                     TextField(program == .devin ? String(localized: "Plan feedback") : String(localized: "Spec feedback"), text: $draft.text, axis: .vertical)
                         .textFieldStyle(.roundedBorder)
+                        .focused($isRevisionFocused)
                     if let notice = revision.notice { Text(verbatim: notice).font(.caption) }
                     Button("Send Feedback") {
                         Task {
@@ -2929,7 +3733,8 @@ struct AgentChatSurfaceView: View {
     /// conversation shows. Always present, so its measured height drops to
     /// zero with the last row.
     private var backgroundWorkStrip: some View {
-        VStack(spacing: 0) {
+        let strip = swarmStrip
+        return VStack(spacing: 0) {
             if let chat, presentation == .timeline {
                 BackgroundWorkInset(
                     chat: chat,
@@ -2937,7 +3742,7 @@ struct AgentChatSurfaceView: View {
                     isCondensed: condensesBackgroundWork,
                     isFolded: foldsBackgroundWork,
                     toggleFold: { foldsBackgroundWork.toggle() },
-                    openSwarm: { presentationModel.isShowingSwarm = true },
+                    swarm: strip,
                     isStepsFolded: foldsSteps,
                     toggleStepsFold: { foldsSteps.toggle() },
                     openSteps: { presentationModel.isShowingSteps = true },
@@ -2950,6 +3755,19 @@ struct AgentChatSurfaceView: View {
         }
         .frame(maxWidth: ChatTimelineMetrics.maximumContentWidth)
         .frame(maxWidth: .infinity)
+        .background {
+            if let strip {
+                Color.clear
+                    .modifier(
+                        ChatSwarmWatch(
+                            strip: strip, pending: presentationModel.pendingReminder,
+                            swarmDidChange: { [session] in session.claimSwarmPanel(for: $0) },
+                            reminderDidEnd: { swarmReminderDidEnd() },
+                            pageDidClose: { swarmPageDidClose() }))
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { backgroundWorkHeight = $0 }
     }
 
@@ -2965,7 +3783,7 @@ struct AgentChatSurfaceView: View {
             keyboardPresentation: presentationModel.composerKeyboardPresentation,
             inheritsKeyboard: keyboardHandoff.mode(for: agent.id) != nil
                 || (presentationModel.isOpening && keyboardHandoff.opensFocused),
-            hasInputReplacement: showsBlockedCard || composer.voice.showsRecorder,
+            hasInputReplacement: showsBlockedCard || showsMemberCard || composer.voice.showsRecorder,
             keyboardIsLeaving: keyboardIsLeaving)
     }
 
@@ -2976,11 +3794,119 @@ struct AgentChatSurfaceView: View {
     }
 
     private var keyboardIsLeaving: Bool {
-        presentationModel.composerKeyboardPresentation == .hidden && keyboardInset.keyboardRideTarget > 0
+        presentationModel.composerKeyboardPresentation == .hidden && !presentationModel.keyboardServesSideChat
+            && keyboardInset.keyboardRideTarget > 0
     }
 
     private var isHostConnected: Bool {
         console.hostStatuses[agent.hostID] == .connected
+    }
+
+    private var composerSendTo: AgentComposerSendTo? {
+        guard console.capabilities(for: agent.hostID).composerSend else { return nil }
+        let sender = agent
+        return AgentComposerSendTo(
+            targets: console.sendToTargets(for: sender),
+            send: { [console] text, target in
+                try await console.sendToAgent(text, from: sender, to: target.id)
+            },
+            open: { id in onSwitch(id) },
+            offersMentions: chat?.swarm.isPresent != true)
+    }
+
+    private var composerModelButtons: AgentComposerModelButtons? {
+        switch program {
+        case .pi, .omp: piModelButtons
+        case .claude, .codex, .agy: sessionModelButtons
+        default: unsupportedModelButtons
+        }
+    }
+
+    private var unsupportedModelButtons: AgentComposerModelButtons {
+        let reason = String(
+            localized: "\(agent.agent.displayName) can't switch models here. Change it in the terminal and Heeler shows the new one.")
+        let picker = AgentComposerPicker(
+            title: String(localized: "Model"), choices: [], selectedID: nil, pendingTitle: nil,
+            disabledReason: reason, select: { _ in })
+        return AgentComposerModelButtons(
+            model: picker, effort: nil, taskID: "unsupported", load: {}, becameIdle: {}, failure: nil,
+            dismissFailure: {})
+    }
+
+    private var sessionModelButtons: AgentComposerModelButtons? {
+        guard let controls = sessionControls, !controls.modelChoices.isEmpty else { return nil }
+        let settings = sessionSettings
+        let confirmed = confirmedSessionSettings
+        let overrides = session.settingOverrides
+        let pendingModel = !isSwitchingSetting ? overrides.pendingModel : nil
+        let pendingEffort = !isSwitchingSetting ? overrides.pendingEffort : nil
+        let pendingModelTitle = pendingModel
+            .map(displayTitle(forModelChoiceID:))
+            .map(AgentSessionSettings.modelTitle)
+        let currentModelTitle = (confirmed?.model ?? settings?.model)
+            .map(AgentSessionSettings.modelTitle) ?? String(localized: "Model")
+        let selected = controls.modelChoices.first { controls.modelMatches(settings?.model, $0.id) }?.id
+        let model = AgentComposerPicker(
+            title: currentModelTitle, choices: controls.modelChoices, selectedID: selected,
+            pendingTitle: pendingModelTitle, disabledReason: nil,
+            isInteractive: controls.isModelControlsEnabled, select: { controls.setModel($0) })
+        let effort: AgentComposerPicker? =
+            controls.effortChoices.isEmpty
+            ? nil
+            : AgentComposerPicker(
+                title: confirmed?.effort ?? settings?.effort ?? String(localized: "Effort"),
+                choices: controls.effortChoices.map { (id: $0, title: $0) }, selectedID: settings?.effort,
+                pendingTitle: pendingEffort, disabledReason: nil,
+                isInteractive: controls.isModelControlsEnabled, select: { controls.setEffort($0) })
+        return AgentComposerModelButtons(
+            model: model, effort: effort, taskID: "session", load: {}, becameIdle: {}, failure: nil,
+            dismissFailure: {})
+    }
+
+    private var piModelButtons: AgentComposerModelButtons? {
+        guard let sessionID = chat?.followedConversation?.draftSessionID else { return nil }
+        let switcher = console.piModelSwitcher(for: agent, sessionID: sessionID)
+        let isIdle = isSessionControlsEnabled
+        let state = switcher.state
+        let reason: String? =
+            switch switcher.phase {
+            case .needsUpdate: String(localized: "Update Heeler's extension on this Host to switch models here.")
+            case .loading where state == nil: String(localized: "Reading the models from the Host.")
+            case .failed(let message) where state == nil: message
+            default: nil
+            }
+        let model = AgentComposerPicker(
+            title: state?.current?.name ?? String(localized: "Model"),
+            choices: (state?.models ?? []).map { (id: $0.key, title: "\($0.name) · \($0.provider)") },
+            selectedID: switcher.pending?.model?.key ?? state?.current?.key,
+            pendingTitle: switcher.pending?.model?.name, disabledReason: reason,
+            select: { key in
+                guard let chosen = state?.models.first(where: { $0.key == key }) else { return }
+                Task { await switcher.choose(model: chosen, isIdle: isIdle) }
+            })
+        let effort: AgentComposerPicker? =
+            state.flatMap { state in
+                guard state.canSetThinking, state.levels.count > 1 else { return nil }
+                return AgentComposerPicker(
+                    title: state.thinking ?? String(localized: "Effort"),
+                    choices: state.levels.map { (id: $0, title: $0) },
+                    selectedID: switcher.pending?.thinking ?? state.thinking,
+                    pendingTitle: switcher.pending?.thinking, disabledReason: nil,
+                    select: { level in Task { await switcher.choose(thinking: level, isIdle: isIdle) } })
+            }
+        var failure: String?
+        if case .failed(let message) = switcher.phase, state != nil { failure = message }
+        return AgentComposerModelButtons(
+            model: model, effort: effort, taskID: sessionID,
+            load: {
+                if isIdle {
+                    await switcher.agentBecameIdle()
+                } else {
+                    await switcher.refresh()
+                }
+            },
+            becameIdle: { await switcher.agentBecameIdle() },
+            failure: failure, dismissFailure: { switcher.dismissFailure() })
     }
 
     private var composerActions: AgentComposerActions {
@@ -2991,15 +3917,15 @@ struct AgentChatSurfaceView: View {
         return AgentComposerActions(
             canBegin: session.staging.canBegin,
             attachLinkCount: 0,
-            addImage: offers.attachments && program != .amp ? { presentationModel.sharedModals.isSelectingPhoto = true } : nil,
+            addImage: offers.attachments && program != .amp ? { presentationModel.sharedModals.present(\.isSelectingPhoto) } : nil,
             pasteImage: offers.attachments && program != .amp
                 ? { session.pasteClipboard() } : nil,
             takePhoto: offers.attachments && program != .amp && ComposerCamera.isAvailable
-                ? { presentationModel.sharedModals.isTakingPhoto = true } : nil,
-            addFile: offers.attachments && program != .amp ? { presentationModel.sharedModals.isSelectingFile = true } : nil,
+                ? { presentationModel.sharedModals.present(\.isTakingPhoto) } : nil,
+            addFile: offers.attachments && program != .amp ? { presentationModel.sharedModals.present(\.isSelectingFile) } : nil,
             showAttachLinks: {},
             startAgent: offers.newAgent ? { presentationModel.sharedModals.isStartingAgent = true } : nil,
-            manageSnippets: { presentationModel.sharedModals.isManagingSnippets = true },
+            manageSnippets: { presentationModel.sharedModals.present(\.isManagingSnippets) },
             showSkills: skills != nil ? { presentationModel.sharedModals.isShowingSkillsPicker = true } : nil,
             showWorktreeDetails: nil,
             renameAgent: offers.renameAgent ? { presentationModel.sharedModals.isRenamingAgent = true } : nil,
@@ -3024,6 +3950,31 @@ struct AgentChatSurfaceView: View {
                     closeAgent: { Task { await performClose() } })
                 : nil,
             removesSavedChat: removesSavedChat)
+    }
+
+    private var sideChatActions: AgentComposerActions {
+        let offersAttachments = AgentDetailMenuOffers(
+            capabilities: console.capabilities(for: agent.hostID), workspaceID: agent.agent.workspaceID,
+            removesSavedChat: console.isSavedChat(agent.id)
+        ).attachments
+        let present: (WritableKeyPath<AgentSurfaceModalState, Bool>) -> Void = {
+            presentationModel.sharedModals.present($0, for: .sideQuestion)
+        }
+        return AgentComposerActions(
+            canBegin: session.sideQuestionStaging.canBegin,
+            attachLinkCount: 0,
+            addImage: offersAttachments ? { present(\.isSelectingPhoto) } : nil,
+            pasteImage: offersAttachments ? { session.pasteClipboard(into: .sideQuestion) } : nil,
+            takePhoto: offersAttachments && ComposerCamera.isAvailable ? { present(\.isTakingPhoto) } : nil,
+            addFile: offersAttachments ? { present(\.isSelectingFile) } : nil,
+            showAttachLinks: {},
+            startAgent: nil,
+            manageSnippets: { present(\.isManagingSnippets) },
+            showSkills: nil,
+            showWorktreeDetails: nil,
+            renameAgent: nil,
+            renameWorkspace: nil,
+            closeAgent: nil)
     }
 
     private var agentSwitcher: TerminalAgentSwitcher {
@@ -3151,7 +4102,7 @@ struct AgentChatSurfaceView: View {
         var actions: [AgentDetailHeaderAction] = []
         if workspaceDrawer != nil {
             actions.append(AgentDetailHeaderAction(
-                id: "terminals", title: "Terminals", systemImage: "apple.terminal.on.rectangle",
+                id: "terminals", title: "Overview", systemImage: "square.grid.2x2",
                 showsInRow: true
             ) {
                 openTerminalOverview()
@@ -3181,14 +4132,6 @@ struct AgentChatSurfaceView: View {
                 presentationModel.sharedModals.titleRename = console.titleRenameStore(for: liveAgent)
             })
         }
-        if console.offersHandOff(for: agent) {
-            actions.append(AgentDetailHeaderAction(id: "hand-off", title: "Hand Off", systemImage: HandOffCopy.symbol) {
-                presentationModel.sharedModals.handOffRequest = HandOffRequest(source: liveAgent)
-            })
-        }
-        let offers = AgentDetailMenuOffers(
-            capabilities: console.capabilities(for: agent.hostID), workspaceID: agent.agent.workspaceID,
-            removesSavedChat: console.isSavedChat(agent.id))
         if console.capabilities(for: agent.hostID).renamesExistingTabs, !console.isSavedChat(agent.id) {
             actions.append(AgentDetailHeaderAction(
                 id: "rename-tab", title: "Rename Tab", systemImage: "rectangle.and.pencil.and.ellipsis"
@@ -3198,6 +4141,14 @@ struct AgentChatSurfaceView: View {
                                                           label: current.tabLabel ?? "", instance: session.corePin.joined)
             })
         }
+        if console.offersHandOff(for: agent) {
+            actions.append(AgentDetailHeaderAction(id: "hand-off", title: "Hand Off", systemImage: HandOffCopy.symbol) {
+                presentationModel.sharedModals.handOffRequest = HandOffRequest(source: liveAgent)
+            })
+        }
+        let offers = AgentDetailMenuOffers(
+            capabilities: console.capabilities(for: agent.hostID), workspaceID: agent.agent.workspaceID,
+            removesSavedChat: console.isSavedChat(agent.id))
         if offers.movePane {
             actions.append(AgentDetailHeaderAction(id: "move-pane", title: "Move to Workspace", systemImage: MovePaneCopy.symbol) {
                 presentationModel.sharedModals.movePaneRequest = MovePaneRequest(agent: liveAgent, instance: session.corePin.joined)
@@ -3205,14 +4156,16 @@ struct AgentChatSurfaceView: View {
         }
         if offers.copyPaneID, let paneID = console.capabilities(for: agent.hostID).copyablePaneID(agent.agent.paneID) {
             actions.append(AgentDetailHeaderAction(
-                id: "copy-pane-id", title: "Copy Pane ID", systemImage: PaneIDCopy.symbol, subtitle: paneID
+                id: "copy-pane-id", title: "Copy Pane ID", systemImage: PaneIDCopy.symbol,
+                subtitle: PaneIDCopy.menuSubtitle(paneID)
             ) {
                 PaneIDCopy.copy(paneID)
             })
         }
         if let sessionID = chatSessionID {
             actions.append(AgentDetailHeaderAction(
-                id: "copy-session-id", title: "Copy Session ID", systemImage: PaneIDCopy.symbol, subtitle: sessionID
+                id: "copy-session-id", title: "Copy Session ID", systemImage: PaneIDCopy.symbol,
+                subtitle: PaneIDCopy.menuSubtitle(sessionID)
             ) {
                 UIPasteboard.general.string = sessionID
             })
@@ -3291,11 +4244,14 @@ private final class ChatTimelineEntriesMemo {
     private var lastKey: Key?
     private var lastEntries: [ChatEntry] = []
     private var lastTurns: [ChatTurn] = []
+    private var lastShellTurns: [ChatTurn] = []
+    private var lastTurnsRevision = 0
     private var entriesRevision = 0
 
     func resolve(
         generation: Int,
         revision: Int,
+        turnsRevision: Int,
         history: BlockedHistory,
         outputs: ChatToolOutputs,
         shellCommands: ChatShellCommandHistory,
@@ -3305,7 +4261,12 @@ private final class ChatTimelineEntriesMemo {
         let key = Key(
             generation: generation, revision: revision, history: history,
             outputs: outputs, shellCommands: shellCommands)
-        if lastKey == key, lastEntries.count == rawEntries.count + shellCommands.records.count {
+        let added = shellCommands.records.count + (history.terminalReply == nil ? 0 : 1)
+        if lastKey == key, lastEntries.count == rawEntries.count + added {
+            if lastTurnsRevision != turnsRevision {
+                lastTurnsRevision = turnsRevision
+                lastTurns = rawTurns + lastShellTurns
+            }
             return (lastEntries, lastTurns, entriesRevision)
         }
         entriesRevision &+= 1
@@ -3314,6 +4275,8 @@ private final class ChatTimelineEntriesMemo {
         lastKey = key
         lastEntries = merged.entries
         lastTurns = merged.turns
+        lastShellTurns = Array(merged.turns.dropFirst(rawTurns.count))
+        lastTurnsRevision = turnsRevision
         return (merged.entries, merged.turns, entriesRevision)
     }
 }
@@ -3359,6 +4322,26 @@ private struct HeaderChromeKey: Equatable, Sendable {
     var closeRequest: AgentCloseRequest
 }
 
+private struct SwarmPanelKey: Equatable, Sendable {
+    var agent: ConsoleAgent
+    var swarm: ObjectIdentifier
+    var approvals: ChatSwarmApprovalFacts
+    var isShown: Bool
+    var offersActions: Bool
+    var layout: ChatSwarmPanelLayout
+    var isFullScreen: Bool
+    var isCondensed: Bool
+    var isHostConnected: Bool
+    var isKeyboardUp: Bool
+    var takesEscape: Bool
+    var pinnedPromptBottom: CGFloat?
+    var textSize: DynamicTypeSize
+    var font: ChatFontOption
+    var missingOutputText: String
+    var offersFiles: Bool
+    var offersPorts: Bool
+}
+
 private struct ComposerChromeKey: Equatable, Sendable {
     var agent: ConsoleAgent
     var program: ChatProgram
@@ -3371,17 +4354,28 @@ private struct ComposerChromeKey: Equatable, Sendable {
     var capabilities: HostCapabilities
     var sessionSettings: AgentSessionSettings?
     var isSessionControlsEnabled: Bool
+    var isModelControlsEnabled: Bool
+    var pendingModel: String?
+    var pendingEffort: String?
     var switchingSettingRaw: Int?
     var allowsBypassPermissions: Bool
     var agyModelsCount: Int
     var codexChoicesCount: Int
     var showsBlockedCard: Bool
-    var blockedAllowance: CGFloat
+    var showsMemberCard: Bool
+    var cardAllowance: CGFloat
+    var isMemberWaiting: Bool
+    var addressee: String?
+    var offersEscape: Bool
     var keyboardPresentation: AgentComposerKeyboardPresentation
     var focusRequest: Int
     var keyboardDismissRequest: Int
     var keyboardIsLeaving: Bool
     var supportsCommandMode: Bool
+    var sideChatAvailability: ChatSideQuestionRules.Availability
+    var composerButtons: ComposerButtonLayout
+    var sendToTargets: [SendToTarget]
+    var offersMentions: Bool
 }
 
 private struct ChatFloatingTimelineControlsOverlay: View {
@@ -3392,6 +4386,9 @@ private struct ChatFloatingTimelineControlsOverlay: View {
     let isHoldingTopJump: Bool
     let onCollapseHeightChange: (CGFloat) -> Void
     let onArtifactHeightChange: (CGFloat) -> Void
+    let showsSideChat: Bool
+    let openSideChat: () -> Void
+    let swarm: ChatSwarmStrip?
     let collapse: () -> Void
     let openArtifacts: () -> Void
     let jumpPrevious: () -> Void
@@ -3403,6 +4400,20 @@ private struct ChatFloatingTimelineControlsOverlay: View {
     var body: some View {
         let isReady = timeline.state.isReady
         HStack(alignment: .bottom, spacing: 0) {
+            if showsTimeline, isReady {
+                HStack(alignment: .bottom, spacing: 0) {
+                    if showsSideChat, let chat {
+                        ChatSideChatButton(
+                            isAnswering: chat.sideChat.isAnswering,
+                            unreadCount: chat.sideChat.unreadCount,
+                            open: openSideChat)
+                    }
+                    if let swarm {
+                        ChatSwarmButton(strip: swarm)
+                    }
+                }
+                .padding(.leading, -ChatMessageJumpControl.hitInset)
+            }
             Spacer(minLength: 0)
             ChatCollapseTrajectoryButton(
                 isVisible: showsTimeline && isReady && controls.canCollapseTrajectory,
@@ -3427,6 +4438,24 @@ private struct ChatFloatingTimelineControlsOverlay: View {
         .padding(.trailing, max(0, ChatTimelineMetrics.horizontalPadding - ChatMessageJumpControl.hitInset))
         .frame(maxWidth: ChatTimelineMetrics.maximumContentWidth)
         .frame(maxWidth: .infinity)
+    }
+}
+
+private struct ChatBottomChromeHeight: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value += nextValue()
+    }
+}
+
+private struct ReportsBottomChromeHeight: ViewModifier {
+    func body(content: Content) -> some View {
+        content.background {
+            GeometryReader { proxy in
+                Color.clear.preference(key: ChatBottomChromeHeight.self, value: proxy.size.height)
+            }
+        }
     }
 }
 
@@ -3471,6 +4500,40 @@ private struct SideNoteNoticeWatch: ViewModifier {
     }
 }
 
+private struct SwarmComposerWatch: ViewModifier {
+    let chat: AgentChatStore?
+    let composer: AgentComposerStore
+    let holdsInput: Bool
+    let isTyping: Bool
+    let didSend: (AgentComposerStore.ChatSend) -> Void
+    let didCheckSend: () -> Void
+
+    private struct Busy: Equatable {
+        let chat: ObjectIdentifier?
+        let isBusy: Bool
+    }
+
+    private var busy: Busy {
+        Busy(
+            chat: chat.map(ObjectIdentifier.init),
+            isBusy: holdsInput || composer.voice.showsRecorder
+                || (isTyping && (!composer.draft.isEmpty || !composer.imageAttachments.isEmpty)))
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: busy, initial: true) { _, busy in
+                chat?.memberApprovals.setBusy(busy.isBusy)
+            }
+            .onChange(of: composer.lastChatSend) { _, send in
+                if let send { didSend(send) }
+            }
+            .onChange(of: composer.isCheckingSendToAgent) { _, isChecking in
+                if !isChecking { didCheckSend() }
+            }
+    }
+}
+
 /// Reads the Background Work itself, so a change redraws the strip, not the
 /// whole surface.
 private struct BackgroundWorkInset: View {
@@ -3479,7 +4542,7 @@ private struct BackgroundWorkInset: View {
     let isCondensed: Bool
     let isFolded: Bool
     let toggleFold: () -> Void
-    let openSwarm: () -> Void
+    let swarm: ChatSwarmStrip?
     let isStepsFolded: Bool
     let toggleStepsFold: () -> Void
     let openSteps: () -> Void
@@ -3515,8 +4578,7 @@ private struct BackgroundWorkInset: View {
             isFolded: isFolded,
             toggleFold: toggleFold,
             open: open,
-            swarm: chat.agySwarm,
-            openSwarm: openSwarm,
+            swarm: swarm,
             steps: visibleSteps,
             isStepsRunning: isStepsRunning,
             isStepsFolded: isStepsFolded,
@@ -3539,6 +4601,7 @@ private struct BackgroundWorkInset: View {
 /// and leave the bottom of the screen bare while the chrome changes height.
 private struct ChatBottomFade: View {
     let color: Color
+    let isSolid: Bool
 
     /// How much of the background covers rows at the Composer's bottom edge
     /// and below it.
@@ -3550,15 +4613,16 @@ private struct ChatBottomFade: View {
     private static let tail: CGFloat = 1200
 
     var body: some View {
+        let floor = isSolid ? 1 : Self.floor
         LinearGradient(
             stops: [
                 .init(color: color.opacity(0), location: 0),
                 .init(color: color.opacity(Self.middle), location: 0.45),
-                .init(color: color.opacity(Self.floor), location: 1),
+                .init(color: color.opacity(floor), location: isSolid ? 0.8 : 1),
             ],
             startPoint: .top, endPoint: .bottom)
         .overlay(alignment: .bottom) {
-            color.opacity(Self.floor)
+            color.opacity(floor)
                 .frame(height: Self.tail)
                 .alignmentGuide(.bottom) { $0[.top] }
         }

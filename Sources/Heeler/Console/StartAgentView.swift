@@ -68,6 +68,7 @@ struct StartAgentView: View {
                 awaitAgentVisible: { await console.waitForAgent($0) },
                 isAgentListed: { id in console.agents.contains { $0.id == id } },
                 programExit: { console.programExit(of: $0) },
+                recordLaunchPreset: { console.recordLaunchPreset($0, for: $1) },
                 origin: origin,
                 gitHubLaunch: gitHubLaunch,
                 offersDesktopAppNames: { console.capabilities(for: $0).namesNewWorkspaces },
@@ -552,7 +553,8 @@ struct StartAgentView: View {
         return RemoteDirectoryBrowser(
             initialPath: store.initialBrowseDirectory,
             resolveHome: { try await console.remoteHomeDirectory(on: hostID) },
-            list: { try await console.listRemoteDirectories(at: $0, on: hostID) })
+            list: { try await console.listRemoteDirectories(at: $0, on: hostID) },
+            makeDirectory: { try await console.makeRemoteDirectory(at: $0, on: hostID) })
     }
 }
 
@@ -935,6 +937,8 @@ struct StartWorkspacePicker: View {
     let onSelectNewWorkspace: () -> Void
     let makeBrowser: () -> RemoteDirectoryBrowser?
     var home: String? = nil
+    var tintsValue = false
+    var directory: (ConsoleWorkspace) -> String? = { $0.launchDirectory }
 
     @State private var isPresented = false
     @State private var browser: RemoteDirectoryBrowser?
@@ -960,8 +964,10 @@ struct StartWorkspacePicker: View {
     }
 
     private var selectedDirectory: String? {
-        if isNewWorkspaceSelected { return newDirectory.map { RemoteHostPath.abbreviatingHome($0, home: home) } }
-        return workspaces.first { $0.id == selectedWorkspaceID }?.launchDirectory
+        let path =
+            isNewWorkspaceSelected
+            ? newDirectory : workspaces.first { $0.id == selectedWorkspaceID }.flatMap(directory)
+        return path.map { RemoteHostPath.abbreviatingHome($0, home: home) }
     }
 
     var body: some View {
@@ -981,7 +987,7 @@ struct StartWorkspacePicker: View {
                             .font(.footnote.weight(.medium))
                             .accessibilityHidden(true)
                     }
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(tintsValue ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.secondary))
                 }
                 if let selectedDirectory {
                     Text(selectedDirectory)
@@ -1041,7 +1047,7 @@ struct StartWorkspacePicker: View {
                     ForEach(workspaces) { workspace in
                         option(
                             Text(verbatim: workspace.label),
-                            detail: workspace.launchDirectory.map { RemoteHostPath.abbreviatingHome($0, home: home) },
+                            detail: directory(workspace).map { RemoteHostPath.abbreviatingHome($0, home: home) },
                             isSelected: selection == .existing(workspace.id)
                         ) { onSelect(workspace.id) }
                     }

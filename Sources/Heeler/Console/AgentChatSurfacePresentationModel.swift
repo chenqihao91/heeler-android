@@ -72,6 +72,11 @@ struct ChatCheckAgainHold {
     }
 }
 
+enum ChatPanelKind: Equatable, Sendable {
+    case sideChat
+    case swarm
+}
+
 @MainActor
 @Observable
 final class AgentChatSurfacePresentationModel {
@@ -92,7 +97,21 @@ final class AgentChatSurfacePresentationModel {
     var terminalOverviewCarriesKeyboard = false
     var isShowingBackgroundWork = false
     var backgroundWorkFocus: String?
-    var isShowingSwarm = false
+    var openPanel: ChatPanelKind?
+    var previewedImage: ChatPanelImage?
+    let swarmStage = ChatSwarmStage()
+    let swarmPull = ChatPanelPull()
+    var isSwarmFullScreen = false
+    var pendingReminder: ChatSwarmReminder?
+    var memberCardTookKeyboard = false
+    var composerFocusRequest = 0
+    var isSideChatFullScreen = false
+    var sideChatOverlapsHeader = false
+    let sideChatPull = ChatPanelPull()
+    var sideChatNotice: String?
+    var isSendingSideQuestion = false
+    var focusesSideChatOnOpen = false
+    var keyboardServesSideChat = false
     var isShowingSteps = false
     var isShowingArtifacts = false
     var isChoosingConversation = false
@@ -135,7 +154,7 @@ final class AgentChatSurfacePresentationModel {
         sharedModals.isPresenting
             || isConfirmingClose
             || isShowingBackgroundWork
-            || isShowingSwarm
+            || (openPanel == .sideChat && isSideChatFullScreen)
             || isShowingSteps
             || isShowingArtifacts
             || switchQuestion != nil
@@ -147,6 +166,7 @@ final class AgentChatSurfacePresentationModel {
             || isShowingTimelineStatus
             || conversationSwitch != nil
             || previewedFile != nil
+            || previewedImage != nil
             || isShowingTerminalOverview
             || permissionErrorMessage != nil
             || certRenewalPendingManualPaste

@@ -177,6 +177,10 @@ package protocol Transport: HostServices, HostNotificationFiles, AmpChatHost {
     /// or waiting on a delta.
     func renameAgent(_ params: AgentRenameParams) async throws
 
+    func renameTab(_ params: TabRenameParams) async throws -> TabInfoResponse
+
+    func reportPaneMetadata(_ params: PaneReportMetadataParams) async throws
+
     /// Renames a workspace (`workspace.rename`): the Console management
     /// action (#98). The server accepts any label — empty, whitespace, and
     /// very long labels all pass (verified live against herdr 0.7.5); the
@@ -438,9 +442,21 @@ package enum SupportedAgentKind: String, CaseIterable, Identifiable, Sendable, E
     /// follows a variadic flag typed in Arguments, still reads as a prompt.
     package func firstPromptArguments(_ prompt: String) -> [String]? {
         switch self {
-        case .claude, .codex: ["--", prompt]
-        case .gemini: ["--prompt-interactive=\(prompt)"]
+        case .claude, .codex, .pi, .omp, .devin: ["--", prompt]
+        case .droid: [prompt]
+        case .hermes: ["chat", "--query=\(prompt)"]
+        case .gemini, .qwen, .qodercli, .antigravity: ["--prompt-interactive=\(prompt)"]
+        case .copilot: ["--interactive=\(prompt)"]
+        case .opencode, .kilo: ["--prompt=\(prompt)"]
         default: nil
+        }
+    }
+
+    package func cannotCarryOnLaunchLine(_ prompt: String) -> Bool {
+        switch self {
+        case .pi, .omp: prompt.hasPrefix("@")
+        case .droid: prompt.hasPrefix("-")
+        default: false
         }
     }
 }
@@ -600,11 +616,13 @@ package struct RemoteFileRange: Sendable, Equatable {
     package let path: String
     package let offset: UInt64
     package let maxBytes: Int
+    package let skipFileSize: Bool
 
-    package init(path: String, offset: UInt64, maxBytes: Int) {
+    package init(path: String, offset: UInt64, maxBytes: Int, skipFileSize: Bool = false) {
         self.path = path
         self.offset = offset
         self.maxBytes = maxBytes
+        self.skipFileSize = skipFileSize
     }
 }
 
@@ -950,6 +968,12 @@ package struct Agent: Sendable, Equatable {
     /// otherwise the detected kind.
     package var displayName: String { name ?? kind }
 
+    package var openCodeDeclaration: OpenCodeDeclaration? {
+        OpenCodeDeclaration(agent: tokens[OpenCodeDeclaration.agentToken], tokens: tokens)
+    }
+
+    package var reportedKind: String { openCodeDeclaration?.agent ?? kind }
+
     package init(
         terminalID: String, kind: String, title: String, status: AgentStatus,
         workspaceID: String, tabID: String, paneID: String, cwd: String, revision: Int,
@@ -985,9 +1009,12 @@ package struct Agent: Sendable, Equatable {
     /// fields degrade instead of failing: herdr's API has no stability
     /// guarantee, and a missing title must not drop the Agent from the list.
     package init(_ info: AgentInfo) {
+        let tokens = info.tokens ?? [:]
+        let declaration = OpenCodeDeclaration(agent: info.agent, tokens: tokens)
+        let ownName = declaration.flatMap { $0.hasOwnName ? $0.agent : nil }
         self.init(
             terminalID: info.terminalID,
-            kind: info.agent ?? "unknown",
+            kind: declaration == nil ? info.agent ?? "unknown" : ChatProgram.opencode.rawValue,
             title: Self.shownTitle(stripped: info.terminalTitleStripped, raw: info.terminalTitle),
             status: info.agentStatus,
             workspaceID: info.workspaceID,
@@ -995,12 +1022,12 @@ package struct Agent: Sendable, Equatable {
             paneID: info.paneID,
             cwd: info.cwd ?? "",
             revision: info.revision,
-            name: Self.nonEmpty(info.displayAgent) ?? Self.nonEmpty(info.name),
+            name: Self.nonEmpty(info.displayAgent) ?? Self.nonEmpty(info.name) ?? ownName,
             terminalTitle: info.terminalTitle,
             terminalTitleStripped: info.terminalTitleStripped,
             paneTitle: info.title,
-            agentSession: info.agentSession,
-            tokens: info.tokens ?? [:],
+            agentSession: info.agentSession ?? declaration?.agentSession,
+            tokens: declaration == nil ? OpenCodeDeclaration.removed(from: tokens) : tokens,
             stateLabels: info.stateLabels ?? [:],
             stateChangeSeq: info.stateChangeSeq,
             foregroundCwd: info.foregroundCwd
@@ -1063,6 +1090,29 @@ package struct Agent: Sendable, Equatable {
             name: name,
             terminalTitle: conversationTitle,
             terminalTitleStripped: conversationTitle,
+            paneTitle: paneTitle,
+            agentSession: agentSession,
+            tokens: tokens,
+            stateLabels: stateLabels,
+            stateChangeSeq: stateChangeSeq,
+            foregroundCwd: foregroundCwd
+        )
+    }
+
+    package func applyingAgentSession(_ agentSession: AgentSessionInfo) -> Agent {
+        Agent(
+            terminalID: terminalID,
+            kind: kind,
+            title: title,
+            status: status,
+            workspaceID: workspaceID,
+            tabID: tabID,
+            paneID: paneID,
+            cwd: cwd,
+            revision: revision,
+            name: name,
+            terminalTitle: terminalTitle,
+            terminalTitleStripped: terminalTitleStripped,
             paneTitle: paneTitle,
             agentSession: agentSession,
             tokens: tokens,
@@ -1516,5 +1566,32 @@ extension TransportError {
         default:
             false
         }
+    }
+}
+
+package struct PaneReportMetadataParams: Encodable, Equatable, Sendable {
+    package let paneID: String
+    package let source: String
+    package let tokens: [String: String]
+
+    package init(paneID: String, source: String, tokens: [String: String]) {
+        self.paneID = paneID
+        self.source = source
+        self.tokens = tokens
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case paneID = "pane_id"
+        case source, tokens
+    }
+}
+
+extension Transport {
+    package func renameTab(_ params: TabRenameParams) async throws -> TabInfoResponse {
+        throw TransportError.hostFeatureUnavailable(feature: String(localized: "Rename Tab"))
+    }
+
+    package func reportPaneMetadata(_ params: PaneReportMetadataParams) async throws {
+        throw TransportError.hostFeatureUnavailable(feature: String(localized: "Launch Presets"))
     }
 }
