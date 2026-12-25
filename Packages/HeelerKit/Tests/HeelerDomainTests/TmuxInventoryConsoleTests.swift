@@ -28,6 +28,7 @@ struct TmuxInventoryConsoleTests {
     ) async throws -> ConsoleStore {
         let store = ConsoleStore(
             pins: PinnedAgentsStore(defaults: defaults),
+            workspacePins: PinnedWorkspacesStore(defaults: defaults),
             makeSession: { _, subscriptions in
                 EventsSession(
                     subscriptions: subscriptions,
@@ -407,6 +408,32 @@ struct TmuxInventoryConsoleTests {
         store.setHosts([])
     }
 
+    @Test func automaticTmuxWindowNamesStayUnnamedOnAgentsAndManualOnesLeadTheHeader() async throws {
+        let tmux = ScriptedTmuxHost()
+        await tmux.setPanes([
+            .make(
+                window: 0, windowIndex: 0, windowName: "node", windowRenamesAutomatically: true,
+                pane: 0, command: "claude", title: "Fix auth", arguments: Self.claude),
+            .make(
+                window: 1, windowIndex: 1, windowName: "reviewer", windowRenamesAutomatically: false,
+                pane: 1, command: "claude", title: "Review diff", arguments: Self.claude),
+        ])
+        let store = try await launch(on: InMemoryUserDefaults(), over: tmux)
+        defer { store.setHosts([]) }
+
+        let automatic = try #require(store.agents.first { $0.agent.paneID == "%0" })
+        #expect(automatic.tabLabelIsAutomatic)
+        #expect(automatic.customTabLabel == nil)
+        #expect(AgentTerminalDisplayTitle.title(for: automatic) == "Fix auth")
+        #expect(store.titleRenameStore(for: automatic)?.tabRename?.isOn == true)
+
+        let manual = try #require(store.agents.first { $0.agent.paneID == "%1" })
+        #expect(!manual.tabLabelIsAutomatic)
+        #expect(manual.customTabLabel == "reviewer")
+        #expect(AgentTerminalDisplayTitle.title(for: manual) == "reviewer")
+        #expect(store.titleRenameStore(for: manual)?.tabRename?.isOn == false)
+    }
+
     // MARK: A server instance
 
     @Test func aServerThatStopsListsNothingUntilAnotherAnswers() async throws {
@@ -579,6 +606,32 @@ struct TmuxInventoryConsoleTests {
         #expect(persistedPins(on: defaults).isEmpty)
         #expect(relaunched.pins.pinnedPaneIDs(for: host.id).isEmpty)
         relaunched.setHosts([])
+    }
+
+    @Test func aNewServerInstanceDropsWorkspaceIDPinsButKeepsRepositoryPins() async throws {
+        let defaults = InMemoryUserDefaults()
+        let tmux = ScriptedTmuxHost()
+        await tmux.setPanes([.make(pane: 0, command: "claude", arguments: Self.claude)])
+        let store = try await launch(on: defaults, over: tmux)
+        let repoKey = PinnedWorkspacesStore.repositoryKey("/src/heeler/.git")
+        store.toggleWorkspacePin(hostID: host.id, primaryKey: "$0")
+        store.toggleWorkspacePin(hostID: host.id, primaryKey: repoKey)
+        #expect(store.workspacePins.isPinned(hostID: host.id, workspaceKeys: ["$0"]))
+        #expect(store.workspacePins.isPinned(hostID: host.id, workspaceKeys: [repoKey]))
+
+        await tmux.stopServer()
+        try await waitUntil("the stopped server") { store.hostStatuses[host.id] != .connected }
+        await tmux.startServer(
+            instance: TmuxServerInstance(pid: 5151, startTime: 1_800_000_000),
+            panes: [.make(pane: 0, command: "codex", arguments: ["codex"])])
+
+        try await waitUntil("the new server's agent") { store.agents.first?.agent.kind == "codex" }
+        #expect(!store.workspacePins.isPinned(hostID: host.id, workspaceKeys: ["$0"]))
+        #expect(store.workspacePins.isPinned(hostID: host.id, workspaceKeys: [repoKey]))
+        let persisted = PinnedWorkspacesStore(defaults: defaults)
+        #expect(!persisted.isPinned(hostID: host.id, workspaceKeys: ["$0"]))
+        #expect(persisted.isPinned(hostID: host.id, workspaceKeys: [repoKey]))
+        store.setHosts([])
     }
 
     @Test func removingTheHostForgetsItsServerInstance() async throws {

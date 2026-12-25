@@ -18,6 +18,8 @@ HOST_PORT="$((2226 + ${HEELER_TEST_HOST_PORT_OFFSET:-0}))"
 APK="${1:-$ANDROID_DIR/app/app/build/outputs/apk/release/app-release.apk}"
 NAME="Helper Box"
 CONTAINER="$(test_host_container systemd)"
+# The Helper version the app ships, which the Host reads once it is installed.
+VERSION="$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' "$REPO/plugin/helper/manifest.json")"
 
 # status TEXT [SECONDS]: waits until the sheet's status capsule reads TEXT.
 status() {
@@ -133,11 +135,11 @@ status "Linger Off" 240 || fail "the Helper did not install (or linger was alrea
 wait_for "Turn On Linger" 5 || fail "no Turn On Linger"
 shot 06-installed-linger-off
 tap helper.linger
-status "0.5.25" 120 || fail "linger did not go on"
+status "$VERSION" 120 || fail "linger did not go on"
 wait_for "The Host Helper is running." 10 || fail "the sheet does not say the Helper runs"
 shot 07-running
 dismiss_sheet
-wait_for "0.5.25" 10 || fail "the row does not show the version"
+wait_for "$VERSION" 10 || fail "the row does not show the version"
 shot 08-row-running
 back
 gone helper.row 10 || fail "Back does not leave the Server page"
@@ -150,7 +152,7 @@ find_node "~\$" >/dev/null || fail "no estimated cost"
 shot 09-usage-through-helper
 
 log "update a Helper that reads older, from Plugin & Helper"
-docker exec -u heeler "$CONTAINER" sed -i 's/"version": "0.5.25"/"version": "0.5.20"/' \
+docker exec -u heeler "$CONTAINER" sed -i "s/\"version\": \"$VERSION\"/\"version\": \"0.5.20\"/" \
   /home/heeler/.local/share/heeler/host-helper/app/manifest.json
 tap "Hosts"
 tap "$NAME"
@@ -165,13 +167,13 @@ wait_for "This app carries a newer Host Helper." 5 || fail "the sheet does not s
 shot 11-sheet-update
 dismiss_sheet
 back
-wait_for "~0.5.20 → 0.5.25" 30 || fail "Plugin & Helper does not offer the update"
+wait_for "~0.5.20 → $VERSION" 30 || fail "Plugin & Helper does not offer the update"
 shot 11-host-detail-update
 tap host.updates.pill
-wait_for "0.5.25" 240 || fail "Plugin & Helper did not update the Helper"
+wait_for "$VERSION" 240 || fail "Plugin & Helper did not update the Helper"
 shot 11-host-detail-updated
 server_page
-wait_for "0.5.25" 60 || fail "the Server page does not read the updated Helper"
+wait_for "$VERSION" 60 || fail "the Server page does not read the updated Helper"
 back
 sleep 1
 back
@@ -187,7 +189,7 @@ tap helper.row
 wait_for "Repair" 30 || fail "the sheet offers no Repair"
 shot 13-sheet-repair
 tap helper.install
-status "0.5.25" 240 || fail "Repair did not set the Helper up again"
+status "$VERSION" 240 || fail "Repair did not set the Helper up again"
 wait_for "The Host Helper is running." 10 || fail "the Helper does not run after Repair"
 shot 14-repaired
 close_sheet
@@ -199,7 +201,7 @@ tap "Hosts"
 tap "$NAME"
 server_page
 tap helper.row 30
-status "0.5.25" 60 || fail "the sheet does not read the version"
+status "$VERSION" 60 || fail "the sheet does not read the version"
 shot 15-sheet-running-light
 tap helper.remove
 wait_for "Remove the Host Helper?" 10 || fail "Remove does not ask first"

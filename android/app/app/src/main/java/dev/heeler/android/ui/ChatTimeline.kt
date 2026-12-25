@@ -71,6 +71,7 @@ import dev.heeler.android.core.NoticeInfo
 import dev.heeler.android.core.PendingEcho
 import dev.heeler.android.core.Question
 import dev.heeler.android.core.Role
+import dev.heeler.android.core.SwarmLine
 import dev.heeler.android.core.TimelineRow
 import dev.heeler.android.core.Tool
 import dev.heeler.android.core.ToolGroup
@@ -193,6 +194,8 @@ private fun spacing(kind: String, previous: String?): Dp = when {
     kind == "information" -> if (previous == "information") 4.dp else 12.dp
     kind == "step" -> if (previous == "step") 4.dp else 10.dp
     kind == "turn" -> 10.dp
+    kind == "swarm" -> 10.dp
+    kind == "swarmPassed" -> 0.dp
     kind == "divider" -> 20.dp
     kind == "older" -> 0.dp
     else -> 12.dp
@@ -215,6 +218,7 @@ private fun TimelineRowView(chat: ChatState, row: TimelineRow, message: Message?
         "older" -> OlderRow(chat, row)
         "turn" -> row.turn?.let { TurnHeaderRow(it, row.id in openings) { openings.toggle(row.id) } }
         "group" -> row.group?.let { GroupRow(it, row.id in openings) { openings.toggle(row.id) } }
+        "swarm" -> row.swarm?.let { SwarmRow(it) }
         else -> message?.let { MessageView(chat, row, it, openings) }
     }
 }
@@ -245,10 +249,11 @@ private fun MessageView(chat: ChatState, row: TimelineRow, message: Message, ope
 
 /** A bubble at the trailing edge with 48 to spare (ChatBubble). */
 @Composable
-private fun Bubble(alpha: Float = 1f, content: @Composable () -> Unit) {
+private fun Bubble(alpha: Float = 1f, mark: (@Composable () -> Unit)? = null, content: @Composable () -> Unit) {
     val ios = LocalIos.current
-    Row(Modifier.fillMaxWidth()) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
         Spacer(Modifier.weight(1f).widthIn(min = 48.dp))
+        mark?.invoke()
         Box(
             Modifier.alpha(alpha).clip(RoundedCornerShape(18.dp)).background(ios.secondaryFill)
                 .padding(horizontal = 14.dp, vertical = 10.dp),
@@ -258,10 +263,11 @@ private fun Bubble(alpha: Float = 1f, content: @Composable () -> Unit) {
 
 /** A shell command the user ran: its `!` badge and the command in a tinted bubble (ChatCommandBubble). */
 @Composable
-private fun CommandBubble(prefix: String, command: String, alpha: Float = 1f) {
+private fun CommandBubble(prefix: String, command: String, alpha: Float = 1f, mark: (@Composable () -> Unit)? = null) {
     val ios = LocalIos.current
-    Row(Modifier.fillMaxWidth()) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
         Spacer(Modifier.weight(1f).widthIn(min = 48.dp))
+        mark?.invoke()
         Row(
             Modifier.alpha(alpha).clip(RoundedCornerShape(18.dp)).background(ios.secondaryFill)
                 .border(0.75.dp, ios.accent.copy(alpha = 0.28f), RoundedCornerShape(18.dp))
@@ -321,15 +327,19 @@ private fun UserMessage(message: Message) {
 @Composable
 private fun PendingBubble(echo: PendingEcho) {
     val ios = LocalIos.current
-    val alpha = if (echo.state == "sending") 0.6f else 1f
+    val sending = echo.state == "sending"
+    val alpha = if (sending) 0.6f else 1f
     Column(Modifier.fillMaxWidth().testTag("pending-bubble"), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        // A sending message is dimmed with a small mark at its leading edge (ChatSendingMark).
+        val mark: (@Composable () -> Unit)? = if (sending) {
+            { Icon(Glyphs.ArrowUpCircle, "Sending…", Modifier.padding(end = 6.dp, bottom = 14.dp).size(12.dp), tint = ios.secondaryLabel) }
+        } else null
         if (echo.text.startsWith("!") && echo.text.length > 1) {
-            CommandBubble("!", echo.text.drop(1).trim(), alpha)
+            CommandBubble("!", echo.text.drop(1).trim(), alpha, mark)
         } else {
-            Bubble(alpha) { Text(echo.text, style = IosType.body, color = ios.label) }
+            Bubble(alpha, mark) { Text(echo.text, style = IosType.body, color = ios.label) }
         }
         val status: Triple<ImageVector, String, Color>? = when (echo.state) {
-            "sending" -> Triple(Glyphs.ArrowUpCircle, "Sending…", ios.secondaryLabel)
             "queued" -> Triple(Glyphs.Clock, "Queued", ios.secondaryLabel)
             "unconfirmed" -> Triple(Glyphs.Clock, "Sent. It hasn't appeared in the conversation yet.", ios.secondaryLabel)
             "outcomeUnknown" -> Triple(Glyphs.ExclamationmarkTriangle, "May or may not have reached the Agent. Check the terminal.", ios.orange)
@@ -350,6 +360,33 @@ private fun StatusLabel(icon: ImageVector, text: String, color: Color, align: Te
     Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.Top) {
         Icon(icon, null, Modifier.padding(top = 1.dp).size(14.dp), tint = color)
         Text(text, style = style, color = color, textAlign = align)
+    }
+}
+
+// MARK: Swarm
+
+/**
+ * An Antigravity CLI Swarm's line under a message (ChatSwarmTimelineRow): the
+ * tasks the Agent handed out or the round's result beside its glyph, or, at
+ * the trailing edge, the members a message was passed to.
+ */
+@Composable
+private fun SwarmRow(line: SwarmLine) {
+    val ios = LocalIos.current
+    if (line.kind == "passed") {
+        Text(
+            line.text, style = IosType.caption, color = ios.secondaryLabel, textAlign = TextAlign.End,
+            modifier = Modifier.fillMaxWidth().padding(start = 12.dp, top = 4.dp, end = 4.dp, bottom = 6.dp),
+        )
+    } else {
+        Row(Modifier.fillMaxWidth().heightIn(min = 36.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(iconSpacing)) {
+            if (line.kind == "finished") {
+                Box(Modifier.width(iconColumn), contentAlignment = Alignment.Center) { Icon(Glyphs.Checkmark, null, Modifier.size(13.dp), tint = ios.doneInk) }
+            } else {
+                RowIcon(Glyphs.Point3ConnectedTrianglepathDotted)
+            }
+            Text(line.text, style = IosType.subheadline, color = ios.secondaryLabel)
+        }
     }
 }
 

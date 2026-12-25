@@ -312,6 +312,21 @@ struct BridgeTimelineTests {
         }
         #expect(group.summary == "Ran 2 commands, Read 1 file")
     }
+
+    @Test func swarmRowsArriveWordedAndSpacedAsIOSHasThem() {
+        let started = ChatSwarmRow(subject: .started(tasks: 3), round: 1)
+        let passed = ChatSwarmRow(subject: .passed(members: ["scout"]), round: 1)
+        let passedToMany = ChatSwarmRow(subject: .passed(members: ["scout", "builder"]), round: nil)
+        let finished = ChatSwarmRow(subject: .finished(text: "Round 1 done"), round: 1)
+        #expect(HeelerBridge.SwarmSnapshot(started).text == "Started 3 tasks")
+        #expect(HeelerBridge.SwarmSnapshot(passed).text == "Passed to scout")
+        #expect(HeelerBridge.SwarmSnapshot(passedToMany).text == "Passed to 2 members")
+        #expect(HeelerBridge.SwarmSnapshot(finished).text == "Round 1 done")
+        #expect(HeelerBridge.SwarmSnapshot(finished).kind == "finished")
+        #expect(HeelerBridge.spacingKind(.swarm(started)) == "swarm")
+        #expect(HeelerBridge.spacingKind(.swarm(passed)) == "swarmPassed")
+        #expect(HeelerBridge.wireID(.swarm(ChatEntryID("m1"), .passed)) == "swarm:passed:m1")
+    }
 }
 
 /// The header's model line reads as iOS's: each program's model by its

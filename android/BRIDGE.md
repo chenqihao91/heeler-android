@@ -484,6 +484,8 @@ The Terminals list as iOS draws it, in order:
                            "copyPaneId": "%1", "closes": true}]}]}
 ```
 
+`modes` leaves out iOS's All Terminals, which has no Android screen yet.
+
 - `workspace` items are a header (`title`, then `detail` in a quieter color:
   the Host By Workspace, and the shell count while `collapsed`; `running`,
   "2 running", while folded) over a card of `terminals` that ends in New
@@ -496,9 +498,8 @@ The Terminals list as iOS draws it, in order:
 - Each terminal row carries what its screen's menu offers: `copyPaneId`
   and `closes` (Close Terminal). For the row's context menu and swipe, as
   iOS's: `menuTitle` ("bash · main · Studio Mac"), `cwd` (the folder Copy
-  Path copies, present where a Terminal can start there) with `newHere` (New
-  Terminal Here: `terminal.new` with the row's workspace and `cwd`),
-  `renameTab` (`{"value"}`, `terminal.renameTab`), and `close`
+  Path copies, present where a Terminal can start there), `renameTab`
+  (`{"value"}`, `terminal.renameTab`), and `close`
   (`{"title": "Close Tab", "question": "Close Tab?", "message"}`, then
   `terminal.closeRow`).
 
@@ -610,14 +611,18 @@ The dialog as iOS's BlockedCardView lays it out:
   `approvalLabel` names what it picks), `answer` (`respond` to `ordinal`) or
   `codexOther`.
 - `form`: a question form (Claude Code's AskUserQuestion with several
-  questions): each question's `header`, `text`, `multiSelect`, `options`
-  (`label`, `detail`, `preview`) and `hasPreviews`, plus `checked` and
-  `typed` at first. Answer it page by page on the card, then send every
+  questions): each question's `header`, `text`, `rangeHint` (a Pi number
+  field's range, "1–10", shown under the question), `multiSelect`,
+  `options` (`label`, `detail` with "Recommended" where the agent
+  recommends it, `preview`) and `hasPreviews`, plus `checked` and `typed`
+  at first. Answer it page by page on the card, then send every
   answer with `chat.submitForm`.
 - `state` (`ready`, `acting`, `unconfirmed`), `ready` (answers can go now),
   `canStop`, `stopTitle` (set when the card offers Esc itself, named for
   what it does), `aside` (Claude's `Chat about this`), `notice`, `note` and
-  `answersHeld`.
+  `answersHeld` (the answers, their field and `aside` wait; only Stop
+  acts). `openTerminal` adds Open in Terminal beside them when Claude Code
+  holds the question for text in its input box (2.1.339 and later).
 
 #### Timeline
 
@@ -645,9 +650,13 @@ turn opens none of the groups inside it.
   `refused`, `misdirected`, and `pending.detail` with `failed` and `refused`),
   `older` (Load Earlier Messages: `older.state` `available`, `loading`, or
   `failed` with `older.message`), `turn` (`turn.state` `working` with `since`,
-  milliseconds since 1970, or `worked` with `duration` seconds; `steps`), or
+  milliseconds since 1970, or `worked` with `duration` seconds; `steps`),
   `group` (`summary`, the first call's `kind`, `added` and `removed` lines,
-  `failed` calls, `running`, `calls`).
+  `failed` calls, `running`, `calls`), or `swarm` (an Antigravity CLI
+  Swarm's line, iOS's ChatSwarmTimelineRow: `swarm.kind` `started`,
+  `finished` or `passed`, and `swarm.text` as iOS words it, "Started 3
+  tasks", the round's result, "Passed to scout"; `passed` sits at the
+  trailing edge).
 - `copyText`: what the row's Copy and Select Text take (`ChatRow.copyText`:
   a message as written, an answer's Markdown source, a call's title,
   subtitle, output and changes); absent for rows with no text. With
@@ -657,7 +666,7 @@ turn opens none of the groups inside it.
 - `spacing`: what iOS's ChatRowBuilder spaces by. Space a row from the row
   shown above it: 8 for the first; `user` 24; `information` 4 after another
   `information`, else 12; `step` 4 after a `step`, else 10; `turn` 10;
-  `divider` 20; `older` 0; `text` 12.
+  `swarm` 10; `swarmPassed` 0; `divider` 20; `older` 0; `text` 12.
 - `nested`: inside an open group, drawn indented with the group's line.
   `muted`: the model's text inside an open turn, drawn in the secondary
   color as the process rather than the answer.

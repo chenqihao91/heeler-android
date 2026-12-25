@@ -19,7 +19,7 @@ import HeelerCore
 /// ended, so turns record when they started only, and Chat shows no time
 /// worked rather than one that leaves out the reply.
 package struct AgyTranscriptReducer: ChatTranscriptReducer {
-    package static let revision = 11
+    package static let revision = 14
 
     private var steps: [UInt64: AgyStep] = [:]
     private var orderedSteps: [AgyStep] = []
@@ -121,7 +121,7 @@ package struct AgyTranscriptReducer: ChatTranscriptReducer {
     package mutating func prepend(_ lines: [ChatLine]) { append(lines) }
 
     package func transcript(_ context: ChatProjectionContext) -> ChatTranscript {
-        let ordered = orderedSteps
+        let ordered = AgyStep.resolveRewinds(orderedSteps)
         var projection = Projection(activity: context.activity, windowStart: context.windowStart)
         // A fork's file starts where its parent stopped numbering, without
         // the parent's steps.
@@ -316,6 +316,7 @@ package struct AgyTranscriptReducer: ChatTranscriptReducer {
         var calls: [Int] = []
         /// The latest step it holds.
         var lastStep: AgyStep?
+        var swarm = ChatTurnSwarm()
 
         var hasSteps: Bool { lastStep != nil }
         var hasSettled: Bool { hasReply || isParkedOnSwarmWait }
@@ -348,6 +349,8 @@ package struct AgyTranscriptReducer: ChatTranscriptReducer {
         var stepCallHistory: [Int: (previous: ChatStepList?, applied: ChatStepList?)] = [:]
         /// The steps read so far, for a step agy wrote twice.
         var seenSteps: Set<Int> = []
+        var boardSteps: Set<Int> = []
+        var openBoardNotice: String?
 
         init(activity: ChatAgentActivity, windowStart: UInt64 = 0) {
             self.activity = activity
@@ -402,6 +405,10 @@ package struct AgyTranscriptReducer: ChatTranscriptReducer {
                 // agy writes nothing on Esc, so a turn Stop just ended reads
                 // as still open.
                 transcript.openTurnBackgroundCommands = open.calls.compactMap { calls[$0].backgroundCommand }
+                recordSwarm(of: open)
+            }
+            if !transcript.hasSwarmActivity {
+                for index in transcript.turns.indices { transcript.turns[index].swarm = nil }
             }
             resolveTools()
             return transcript
@@ -421,13 +428,24 @@ package struct AgyTranscriptReducer: ChatTranscriptReducer {
             let request = step.request
             let text = request?.text ?? ""
             let images = step.media.filter { $0.mimeType?.hasPrefix("image/") == true }.count
+            let isPromptCut = (step.isTruncated || step.isContentShortened) && request?.isComplete != true
             open = OpenTurn(turn: nil, isAboveWindow: false, startedAt: step.createdAt, isCompact: text == "/compact")
+            open?.swarm.isPrompt = true
+            open?.swarm.heading = ChatTurnSwarm.promptHeading(in: text)
             let id = Self.id(step)
-            let content: ChatEntry.Content =
-                text.isEmpty && images == 0
-                ? .notice(ChatNotice(kind: .system, title: String(localized: "Message exceeds the preview limit")))
-                : .user(ChatUserMessage(text: text, imageCount: images))
-            place(content, id: id, step)
+            if text.isEmpty && images == 0 {
+                place(
+                    .notice(ChatNotice(kind: .system, title: String(localized: "Message exceeds the preview limit"))),
+                    id: id, step)
+            } else {
+                let shownText = isPromptCut && !text.hasSuffix("…") ? text + "…" : text
+                place(.user(ChatUserMessage(text: shownText, imageCount: images)), id: id, step)
+                if isPromptCut {
+                    place(
+                        .notice(ChatNotice(kind: .system, title: String(localized: "Message exceeds the preview limit"))),
+                        id: Self.id(step, "truncated"), step)
+                }
+            }
             transcript.latestPromptOffset = step.offset
             if let request, request.isComplete, !request.text.isEmpty {
                 transcript.recordedPrompts.append(ChatRecordedPrompt(offset: step.offset, text: request.text, entryID: id))
@@ -465,11 +483,19 @@ package struct AgyTranscriptReducer: ChatTranscriptReducer {
                         id: ChatEntryID("agy:\(last.stepIndex ?? 0):interrupted"), sourceOffset: last.offset,
                         content: .notice(ChatNotice(kind: .interrupted, title: String(localized: "Interrupted")))))
             }
+            recordSwarm(of: turn)
             if let index = turn.turn {
                 transcript.turns[index].ending = ending
             } else if turn.isAboveWindow, turn.hasSteps, transcript.precedingTurnEnd == nil {
                 transcript.precedingTurnEnd = ChatTurnEnd(ending: ending)
             }
+        }
+
+        private mutating func recordSwarm(of turn: OpenTurn) {
+            guard let index = turn.turn else { return }
+            var swarm = turn.swarm
+            swarm.isParked = turn.isParkedOnSwarmWait && !turn.hasReply
+            transcript.turns[index].swarm = swarm == ChatTurnSwarm() ? nil : swarm
         }
 
         // MARK: Agent steps
@@ -486,11 +512,26 @@ package struct AgyTranscriptReducer: ChatTranscriptReducer {
                 calls[index].turnEnd = .movedOn
             }
             pending.removeAll()
+            let isContentCut = step.isTruncated || step.isContentShortened
             if let thinking = step.thinking, !thinking.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                place(.reasoning(ChatReasoning(text: thinking)), id: Self.id(step, "thinking"), step)
+                let shownThinking =
+                    (step.isTruncated || step.isThinkingShortened)
+                    ? Self.truncatedMarkdown(thinking)
+                    : thinking
+                place(.reasoning(ChatReasoning(text: shownThinking)), id: Self.id(step, "thinking"), step)
             }
             if let text = step.content, !text.isEmpty {
-                place(.assistant(ChatAssistantMessage(text: text)), id: Self.id(step, "text"), step)
+                let shownText = isContentCut ? Self.truncatedMarkdown(text) : withoutOpenBoardNotice(text, in: step)
+                place(.assistant(ChatAssistantMessage(text: shownText)), id: Self.id(step, "text"), step)
+                if isContentCut {
+                    place(
+                        .notice(ChatNotice(kind: .system, title: String(localized: "Message exceeds the preview limit"))),
+                        id: Self.id(step, "truncated"), step)
+                }
+            } else if isContentCut, !step.isPlannerError, step.calls.isEmpty {
+                place(
+                    .notice(ChatNotice(kind: .system, title: String(localized: "Message exceeds the preview limit"))),
+                    id: Self.id(step, "truncated"), step)
             }
             if step.isPlannerError {
                 let entryID = Self.id(step, "error")
@@ -514,7 +555,8 @@ package struct AgyTranscriptReducer: ChatTranscriptReducer {
                 }
                 let entryID = Self.id(step, "tool:\(position)")
                 let index = calls.count
-                let agyCall = AgyToolCall(entryID: entryID, call: call, offset: step.offset, createdAt: step.createdAt)
+                var agyCall = AgyToolCall(entryID: entryID, call: call, offset: step.offset, createdAt: step.createdAt)
+                agyCall.readsSavedBoard = agyCall.savedOutputStep.map { boardSteps.contains($0) } ?? false
                 calls.append(agyCall)
                 if let parsed = agyCall.parsedSteps {
                     let previous = transcript.steps
@@ -529,6 +571,11 @@ package struct AgyTranscriptReducer: ChatTranscriptReducer {
             }
             open?.hasReply = step.calls.isEmpty
             open?.isParkedOnSwarmWait = false
+        }
+
+        private func withoutOpenBoardNotice(_ text: String, in step: AgyStep) -> String {
+            guard let openBoardNotice, step.calls.isEmpty, !step.isPlannerError else { return text }
+            return AgyToolCall.dropping(notice: openBoardNotice, endingReply: text)
         }
 
         private mutating func readResult(_ step: AgyStep) {
@@ -624,6 +671,13 @@ package struct AgyTranscriptReducer: ChatTranscriptReducer {
                 readManageTask(callIndex: index, result: step)
             case "swarm_wait":
                 open?.isParkedOnSwarmWait = true
+            case "swarm":
+                openBoardNotice = calls[index].openBoardNotice ?? openBoardNotice
+                if let member = calls[index].addedMember { open?.swarm.added.append(member) }
+            case "post_message":
+                if let post = calls[index].boardPost { open?.swarm.posts.append(post) }
+            case "read_board":
+                if let stepIndex = step.stepIndex { boardSteps.insert(stepIndex) }
             default:
                 break
             }
@@ -854,6 +908,7 @@ package struct AgyTranscriptReducer: ChatTranscriptReducer {
                         close(open, ending: .completed, interruptedNotice: false)
                         self.open = OpenTurn(
                             turn: nil, isAboveWindow: false, startedAt: step.createdAt, isCompact: false)
+                        self.open?.swarm.isWake = true
                     }
                 }
                 // Messages from other agents and reminders are the agent's
@@ -1142,6 +1197,7 @@ package struct AgyTranscriptReducer: ChatTranscriptReducer {
         /// Appends an entry; the open turn's first entry starts it.
         private mutating func place(_ content: ChatEntry.Content, id: ChatEntryID, _ step: AgyStep) {
             transcript.entries.append(ChatEntry(id: id, sourceOffset: step.offset, content: content))
+            transcript.entryDates[id] = step.createdAt
             guard var open, open.turn == nil, !open.isAboveWindow else { return }
             open.turn = transcript.turns.count
             transcript.turns.append(ChatTurn(firstEntryID: id, startedAt: open.startedAt ?? step.createdAt))
@@ -1163,6 +1219,33 @@ package struct AgyTranscriptReducer: ChatTranscriptReducer {
         private static func notice(kind: ChatNotice.Kind, title: String, text: String?) -> ChatNotice {
             let detail = text.map { ChatToolPreview(capping: $0).text }
             return ChatNotice(kind: kind, title: title, detail: detail, rawDetail: detail == text ? nil : text)
+        }
+
+        private static func truncatedMarkdown(_ text: String) -> String {
+            var openFence: String?
+            for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+                let trimmed = line.drop { $0 == " " || $0 == "\t" }
+                if let active = openFence {
+                    if trimmed.hasPrefix(active),
+                        trimmed.drop(while: { $0 == active.first }).allSatisfy(\.isWhitespace)
+                    {
+                        openFence = nil
+                    }
+                } else if trimmed.hasPrefix("```") {
+                    openFence = String(trimmed.prefix { $0 == "`" })
+                } else if trimmed.hasPrefix("~~~") {
+                    openFence = String(trimmed.prefix { $0 == "~" })
+                }
+            }
+            var result = text
+            if let openFence {
+                if !result.hasSuffix("\n") { result += "\n" }
+                result += openFence
+            }
+            if !result.hasSuffix("…") {
+                result += "\n\n…"
+            }
+            return result
         }
 
         /// The `<summary>` a checkpoint holds, without the instructions agy

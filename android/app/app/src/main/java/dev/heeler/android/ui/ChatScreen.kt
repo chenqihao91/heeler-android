@@ -167,7 +167,7 @@ fun ChatSurface(
         if (chat != null) {
             val blocked = chat.blocked
             // The bridge refuses chat.send until the conversation is found.
-            if (blocked != null) BlockedCard(chat.chat, blocked, chrome) else Composer(chat.chat, ready = chat.phase == ChatPhase.FOLLOWING, chrome, composerFocus)
+            if (blocked != null) BlockedCard(chat.chat, blocked, chrome, onShowTerminal) else Composer(chat.chat, ready = chat.phase == ChatPhase.FOLLOWING, chrome, composerFocus)
         } else {
             ComposerCard(chrome = chrome) {}
         }
@@ -200,6 +200,7 @@ private fun Composer(chat: Int, ready: Boolean, chrome: CardChrome, focus: Focus
     var draft by remember { mutableStateOf("") }
     var sending by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf<String?>(null) }
+    val keyboard = LocalSoftwareKeyboardController.current
     val canSend = ready && draft.isNotBlank() && !sending
     ComposerCard(chrome = chrome) {
         failure?.let {
@@ -232,6 +233,9 @@ private fun Composer(chat: Int, ready: Boolean, chrome: CardChrome, focus: Focus
                     sending = true
                     failure = null
                     draft = ""
+                    // Sending puts the soft keyboard away so the conversation shows, as on
+                    // iOS; the field keeps its focus for a hardware keyboard.
+                    keyboard?.hide()
                     scope.launch {
                         try {
                             AppState.request("chat.send", JSONObject().put("chat", chat).put("text", text))

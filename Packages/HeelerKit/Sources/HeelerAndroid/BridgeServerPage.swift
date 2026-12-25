@@ -123,6 +123,7 @@ extension HeelerBridge {
             harnessEdits: dependencies.harnessEdits,
             noteTmuxPaths: dependencies.noteTmuxPaths,
             notePlugin: dependencies.notePlugin,
+            invalidatePluginCache: dependencies.invalidatePluginCache,
             noteRexSocket: dependencies.noteRexSocket,
             borrowHostHelperConnection: dependencies.borrowHostHelperConnection)
     }

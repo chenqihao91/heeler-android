@@ -191,10 +191,9 @@ data class TerminalList(
 data class ShellRow(
     val hostId: String, val paneId: String, val title: String, val subtitle: String, val command: String?,
     val copyPaneId: String?, val closes: Boolean,
-    /** The row's context menu: its title, Copy Path's folder, New Terminal Here, Rename Tab, and the list's close. */
+    /** The row's context menu: its title, Copy Path's folder, Rename Tab, and the list's close. */
     val menuTitle: String = "",
     val cwd: String? = null,
-    val newHere: Boolean = false,
     val renameTab: RenameOffer? = null,
     val close: CloseOffer? = null,
 )
@@ -365,7 +364,11 @@ data class TimelineRow(
     val message: String?, val pending: PendingEcho?, val older: OlderState?, val turn: TurnHeader?, val group: ToolGroup?,
     /** What Copy and Select Text take; [selectsInPlace] rows select their text where they are. */
     val copyText: String? = null, val selectsInPlace: Boolean = false,
+    val swarm: SwarmLine? = null,
 )
+
+/** An Antigravity CLI Swarm's line in Chat: `started`, `finished` or `passed`, worded as iOS words it. */
+data class SwarmLine(val kind: String, val text: String)
 
 data class PendingEcho(val text: String, val state: String, val detail: String?)
 data class OlderState(val state: String, val message: String?)
@@ -390,6 +393,8 @@ data class Blocked(
     val entry: CardEntry? = null, val note: String? = null, val state: String = "ready", val ready: Boolean = true,
     val canStop: Boolean = true, val stopTitle: String? = null, val aside: BlockedOption? = null,
     val notice: String? = null, val answersHeld: Boolean = false, val form: QuestionFormSpec? = null,
+    /** Open in Terminal: the answers wait on text in Claude Code's input box. */
+    val openTerminal: Boolean = false,
 )
 
 data class CardPiece(
@@ -410,7 +415,11 @@ data class QuestionFormSpec(
     val skipsPageByPage: Boolean, val writesInWithSelection: Boolean,
 )
 
-data class FormQuestion(val header: String?, val text: String, val multiSelect: Boolean, val options: List<FormOption>, val hasPreviews: Boolean)
+data class FormQuestion(
+    val header: String?, val text: String, val multiSelect: Boolean, val options: List<FormOption>, val hasPreviews: Boolean,
+    /** A number field's range, under the question. */
+    val rangeHint: String? = null,
+)
 
 data class FormOption(val label: String, val detail: String?, val preview: String?)
 
@@ -656,7 +665,7 @@ object Parse {
                     ShellRow(
                         hostId, it.optString("paneId"), it.optString("title"), it.optString("subtitle"), it.str("command"),
                         it.str("copyPaneId"), it.optBoolean("closes"),
-                        menuTitle = it.optString("menuTitle"), cwd = it.str("cwd"), newHere = it.optBoolean("newHere"),
+                        menuTitle = it.optString("menuTitle"), cwd = it.str("cwd"),
                         renameTab = rename(it.obj("renameTab")),
                         close = it.obj("close")?.let { c -> CloseOffer(c.optString("title"), c.optString("question"), c.optString("message")) },
                     )
@@ -795,14 +804,14 @@ object Parse {
         },
         note = b.str("note"), state = b.optString("state", "ready"), ready = b.optBoolean("ready", true),
         canStop = b.optBoolean("canStop", true), stopTitle = b.str("stopTitle"), aside = b.obj("aside")?.let(::option),
-        notice = b.str("notice"), answersHeld = b.optBoolean("answersHeld"),
+        notice = b.str("notice"), answersHeld = b.optBoolean("answersHeld"), openTerminal = b.optBoolean("openTerminal"),
         form = b.obj("form")?.let { f ->
             QuestionFormSpec(
                 questions = f.optJSONArray("questions").items { q ->
                     FormQuestion(
                         q.str("header"), q.optString("text"), q.optBoolean("multiSelect"),
                         q.optJSONArray("options").items { FormOption(it.optString("label"), it.str("detail"), it.str("preview")) },
-                        q.optBoolean("hasPreviews"),
+                        q.optBoolean("hasPreviews"), q.str("rangeHint"),
                     )
                 },
                 checked = ints(f.optJSONArray("checked")), typed = f.optJSONArray("typed").strings(),
@@ -868,6 +877,7 @@ object Parse {
                 },
                 copyText = r.str("copyText"),
                 selectsInPlace = r.optBoolean("selectsInPlace"),
+                swarm = r.obj("swarm")?.let { SwarmLine(it.optString("kind"), it.optString("text")) },
             )
         },
         missingOutputText = o.optString("missingOutputText"),

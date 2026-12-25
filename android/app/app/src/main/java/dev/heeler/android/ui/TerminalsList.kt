@@ -217,7 +217,7 @@ private fun TerminalWorkspaceCard(item: TerminalListItem, nav: NavHostController
     InsetCard(Modifier.padding(bottom = 8.dp)) {
         item.terminals.forEachIndexed { index, row ->
             if (index > 0) RowSeparator(start = 62.dp)
-            ShellListRow(row, item.workspaceId, nav)
+            ShellListRow(row, nav)
         }
         if (item.newTerminal) {
             if (item.terminals.isNotEmpty()) RowSeparator(start = 62.dp)
@@ -235,11 +235,11 @@ private fun TerminalWorkspaceCard(item: TerminalListItem, nav: NavHostController
 }
 
 /**
- * A shell's row with iOS's context menu (New Terminal Here, Copy Path, Rename
- * Tab, Copy Pane ID, and the close) and its swipe to close, each asking first.
+ * A shell's row with iOS's context menu (Copy Path, Rename Tab, Copy Pane ID,
+ * and the close) and its swipe to close, each asking first.
  */
 @Composable
-private fun ShellListRow(row: ShellRow, workspaceId: String?, nav: NavHostController) {
+private fun ShellListRow(row: ShellRow, nav: NavHostController) {
     val ios = LocalIos.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -254,12 +254,9 @@ private fun ShellListRow(row: ShellRow, workspaceId: String?, nav: NavHostContro
         menu = listOf(
             MenuSection(
                 listOfNotNull(
-                    row.cwd?.takeIf { row.newHere && workspaceId != null }?.let { cwd ->
-                        MenuItem("New Terminal Here", Glyphs.PlusRectangle) { nav.navigate(Routes.shell(row.hostId, NEW_TERMINAL, workspaceId, cwd)) }
-                    },
                     row.cwd?.let { cwd -> MenuItem("Copy Path", Glyphs.DocOnDoc) { copyText(context, "Path", cwd) } },
                     row.renameTab?.let { MenuItem("Rename Tab", Glyphs.RectangleAndPencilAndEllipsis) { renaming = true } },
-                    row.copyPaneId?.let { id -> MenuItem("Copy Pane ID", Glyphs.Number, subtitle = id) { copyText(context, "Pane ID", id) } },
+                    row.copyPaneId?.let { id -> copyPaneIdItem(context, id) },
                 ),
                 title = row.menuTitle,
             ),

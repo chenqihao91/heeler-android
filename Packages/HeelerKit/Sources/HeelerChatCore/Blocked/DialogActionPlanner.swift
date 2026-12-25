@@ -26,7 +26,8 @@ package enum DialogActionPlanner {
         case .agy: try AgyDialogPlanner(dialog: dialog).plan(action)
         case .droid: try DroidDialog.plan(action, dialog, callID: toolUseID)
         case .devin: try DevinDialog.plan(action, dialog, call: toolUseID)
-        case .pi, .amp: throw .unsupported(String(localized: "Answer this dialog in the Agent terminal."))
+        case .pi: try PiDialogPlanner(dialog: dialog).plan(action)
+        case .amp: throw .unsupported(String(localized: "Answer this dialog in the Agent terminal."))
         case .grok: try GrokDialogPlanner(dialog: dialog, toolUseID: toolUseID).plan(action)
         }
     }
@@ -206,7 +207,10 @@ private struct ClaudeDialogPlanner {
     }
 
     func plan(_ action: DialogAction) throws(DialogPlanError) -> DialogActionPlan {
-        switch action {
+        if action != .dismiss {
+            guard !dialog.focus.composerDraftGuard else { throw .inputBoxText }
+        }
+        return switch action {
         case .dismiss where showsPreviews && dialog.focus.notesText != nil:
             // Esc in the open notes field only closes it; the next cancels.
             DialogActionPlan(
@@ -390,17 +394,20 @@ private struct ClaudeDialogPlanner {
         return try respond(field.ordinal, text: note, submitKey: "shift+tab")
     }
 
-    /// Toggles answers by digit (focus stays put), then moves to the page's
-    /// button and presses Enter. A written answer stays in the terminal, as
-    /// `respond` leaves the page's Other row.
     private func submitSelection(_ ordinals: Set<Int>, text: String?) throws(DialogPlanError) -> DialogActionPlan {
         guard isMultiSelect, let button = dialog.options.first(where: { $0.role == .next }) else {
             throw .unsupported(String(localized: "Only a multi-select question takes a set of answers."))
         }
-        guard text == nil else {
-            throw .unsupported(String(localized: "Heeler does not type into a multi-select question's Other row."))
+        var written: (field: DialogOption, text: String)?
+        if let text {
+            guard dialog.kind == .claudeQuestion,
+                let field = dialog.options.first(where: { $0.role == .otherText && $0.input != nil })
+            else {
+                throw .unsupported(String(localized: "Heeler does not type into a multi-select question's Other row."))
+            }
+            written = (field, try DialogActionPlanner.fieldText(text))
         }
-        guard !ordinals.isEmpty else { throw .emptySelection }
+        guard !ordinals.isEmpty || written != nil else { throw .emptySelection }
         for ordinal in ordinals.sorted() {
             guard let option = dialog.option(ordinal) else { throw .noSuchOption(ordinal) }
             guard option.role == .answer else {
@@ -426,6 +433,11 @@ private struct ClaudeDialogPlanner {
             checked.formSymmetricDifference([option.ordinal])
             builder.keys(digit)
             builder.expect(.checked(checked))
+        }
+        if let written {
+            try builder.move(to: written.field.ordinal)
+            builder.paste(written.text)
+            builder.expect(.inputText(written.text))
         }
         try builder.move(to: button.ordinal)
         builder.keys("enter")
@@ -463,7 +475,7 @@ private struct CodexDialogPlanner {
         case .claudeBash, .claudeFileEdit, .claudeFileCreate, .claudeFileRead, .claudeFetch, .claudePlan,
             .claudeQuestion, .claudeQuestionReview, .claudeWorkspaceTrust, .ompApproval, .ompQuestion,
             .ompQuestionReview, .grokPermission, .grokQuestion, .grokCancelTurn, .grokFork, .openCodePermission,
-            .openCodeQuestion, .agyCommand, .agyFileEdit, .agyFileCreate, .agyQuestion, .agyWorkspaceTrust,
+            .openCodeQuestion, .agyCommand, .agyFileEdit, .agyFileCreate, .agyQuestion, .agyWorkspaceTrust, .piQuestion, .piWorkspaceTrust,
             .devinWorkspaceTrust, .devinPermission, .devinQuestion, .devinPlan, .droidWorkspaceTrust, .droidPermission, .droidQuestion, .droidQuestionReview, .droidSpec, .droidSpecFeedback, .droidSpecAutonomy:
             throw .unsupported(String(localized: "Not a Codex dialog."))
         }

@@ -585,6 +585,10 @@ struct BridgeEndToEndTests {
         #expect(card["newTerminal"] as? Bool == true)
         #expect((card["detail"] as? String)?.isEmpty == false)
         #expect(byWorkspace["offersNew"] as? Bool == true)
+        // All Terminals has no Android screen yet.
+        #expect((byWorkspace["modes"] as? [JSON])?.compactMap { $0["title"] as? String } == ["By Host", "By Workspace"])
+        let flat = try? await bridge.call("list.mode", ["list": "terminals", "mode": "flat"])
+        #expect(flat == nil)
 
         try await bridge.call("list.mode", ["list": "terminals", "mode": "byHost"])
         let byHost = try await bridge.latest("terminalList") { $0["mode"] as? String == "byHost" && lists($0, shellPane) }
@@ -626,7 +630,6 @@ struct BridgeEndToEndTests {
         let row = try #require(list.objects("items").flatMap { $0.objects("terminals") }.first { $0["paneId"] as? String == secondPane })
         #expect((row["menuTitle"] as? String)?.contains(" · ") == true)
         #expect((row["cwd"] as? String)?.hasPrefix("/") == true)
-        #expect(row["newHere"] as? Bool == true)
         let close = try #require(row["close"] as? JSON)
         #expect(["Close Tab", "Close Pane", "Close Workspace"].contains(close["title"] as? String ?? ""))
         #expect((close["question"] as? String)?.hasSuffix("?") == true)
@@ -730,7 +733,8 @@ struct BridgeEndToEndTests {
         #expect(probe[path: "menu", "swipeClose"] as? String == "Close")
         #expect(probe[path: "menu", "renameAgent", "hint"] as? String == "Leave empty to fall back to the detected kind (claude).")
         #expect((probe[path: "menu", "copyPaneId"] as? String)?.isEmpty == false)
-        #expect((probe[path: "menu", "renameTab"] != nil) == (host.backend == .tmux))
+        // Herdr TUI renames existing tabs too since upstream's 0.1.29; Herdr Core does not.
+        #expect((probe[path: "menu", "renameTab"] != nil) == (host.backend != .core))
 
         // Every agent has a chip, in the Console's order, titled as its row.
         let chips = console.objects("switcher").filter { $0["hostId"] as? String == hostID }

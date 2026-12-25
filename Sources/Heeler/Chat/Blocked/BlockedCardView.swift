@@ -27,7 +27,7 @@ struct BlockedCardView: View {
                         if let form = QuestionForm(card: card) {
                             QuestionFormCard(card: card, form: form, store: store, maxHeight: maxHeight)
                         } else {
-                            BlockedDialogCard(card: card, store: store, maxHeight: maxHeight)
+                            BlockedDialogCard(card: card, store: store, maxHeight: maxHeight, openTerminal: openTerminal)
                         }
                     }
                     .id(store.dialogGeneration)
@@ -64,6 +64,7 @@ private struct BlockedDialogCard: View {
     let card: BlockedCard
     let store: BlockedCardStore
     let maxHeight: CGFloat
+    let openTerminal: () -> Void
     @State private var text = ""
     @State private var isAddingNote = false
     /// Whether the answers past the decision show (`moreAnswers`).
@@ -76,11 +77,12 @@ private struct BlockedDialogCard: View {
     @FocusState private var isTextFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    init(card: BlockedCard, store: BlockedCardStore, maxHeight: CGFloat) {
+    init(card: BlockedCard, store: BlockedCardStore, maxHeight: CGFloat, openTerminal: @escaping () -> Void) {
         self.card = card
         self.store = store
         self.maxHeight = maxHeight
-        _selection = State(initialValue: card.dialog.focus.checked)
+        self.openTerminal = openTerminal
+        _selection = State(initialValue: store.checkedSelection() ?? card.dialog.focus.checked)
         let typed = store.typedAnswer(field: 0, on: card)
         _text = State(initialValue: typed)
         _isAddingNote = State(initialValue: !typed.isEmpty && Self.noteKinds.contains(card.dialog.kind))
@@ -138,7 +140,7 @@ private struct BlockedDialogCard: View {
             // Below the scrolling part, so a field stays in view over the
             // keyboard it raises.
             textEntry
-                .disabled(!isReady)
+                .disabled(!isReady || dialog.answersHeld)
             // Above Stop, under any field: what Stop does.
             if [.ompQuestion, .ompQuestionReview].contains(dialog.kind) {
                 Text("Stop cancels the question and ends Oh My Pi's turn.")
@@ -149,11 +151,14 @@ private struct BlockedDialogCard: View {
                 notice: store.notice, stopTitle: stopTitle, isReady: isReady, canStop: store.canStop,
                 stop: { perform(.dismiss) },
                 asideTitle: chat?.label,
+                canAside: isReady && !dialog.answersHeld,
                 aside: {
                     if let chat { perform(.choose(ordinal: chat.ordinal)) }
-                })
+                },
+                openTerminal: dialog.answersHeldByDraft && dialog.program == .claude ? openTerminal : nil)
         }
         .onChange(of: text) { _, text in store.keepTypedAnswer(text, field: 0, on: card) }
+        .onChange(of: selection) { _, selection in store.keepCheckedSelection(selection) }
     }
 
     /// Claude's `Chat about this`: no answer, a conversation instead. It
@@ -205,7 +210,7 @@ private struct BlockedDialogCard: View {
             } else if !subject.changeLines.isEmpty {
                 BlockedChangeBox(lines: subject.changeLines, marksChanges: true)
             }
-        case .devinQuestion, .droidQuestion, .droidQuestionReview:
+        case .devinQuestion, .droidQuestion, .droidQuestionReview, .piQuestion:
             BlockedCardText(dialog.body.joined(separator: "\n"))
         case .devinPlan, .droidSpec, .droidSpecAutonomy, .droidSpecFeedback:
             BlockedPlanBox(text: card.request?.summary ?? dialog.body.joined(separator: "\n"))
@@ -298,7 +303,8 @@ private struct BlockedDialogCard: View {
                 }
             }
             .padding(.horizontal, 2)
-        case .claudeWorkspaceTrust, .codexWorkspaceTrust, .agyWorkspaceTrust, .devinWorkspaceTrust, .droidWorkspaceTrust:
+        case .claudeWorkspaceTrust, .codexWorkspaceTrust, .agyWorkspaceTrust, .devinWorkspaceTrust, .droidWorkspaceTrust,
+            .piWorkspaceTrust:
             if [.devinWorkspaceTrust, .droidWorkspaceTrust].contains(dialog.kind), let host = store.hostName { BlockedCardText(host) }
             BlockedCodeBox(text: subject.workspacePath ?? "")
             // Codex's note on a folder below a repository's root, then the
@@ -411,12 +417,8 @@ private struct BlockedDialogCard: View {
             : String(localized: "Submit", comment: "Sends the chosen answers on a question's last page")
     }
 
-    /// Antigravity CLI's `Write-in...` or Oh My Pi 19.2.1's `Other:` on a
-    /// multi-select question. Enter in its field submits the checked answers
-    /// with the text, so the field goes with Submit rather than a Send of its
-    /// own.
     private var writeInWithSelection: DialogOption? {
-        guard [.agyQuestion, .ompQuestion].contains(dialog.kind), isMultiSelect else { return nil }
+        guard [.claudeQuestion, .agyQuestion, .ompQuestion].contains(dialog.kind), isMultiSelect else { return nil }
         return dialog.options.first { $0.role == .otherText && $0.input != nil }
     }
 
@@ -437,9 +439,17 @@ private struct BlockedDialogCard: View {
         return card.request?.questions.first { DialogRowScanner.comparable($0.text) == shown }
     }
 
-    private func asked(_ option: DialogOption) -> ChatQuestion.Option? {
+    private func askedIndex(_ option: DialogOption) -> Int? {
         let label = DialogRowScanner.comparable(option.label)
-        return askedQuestion?.options.first { DialogRowScanner.comparable($0.label) == label }
+        return askedQuestion?.options.firstIndex { DialogRowScanner.comparable($0.label) == label }
+    }
+
+    private func asked(_ option: DialogOption) -> ChatQuestion.Option? {
+        askedIndex(option).flatMap { askedQuestion?.options[$0] }
+    }
+
+    private func askedDetail(_ option: DialogOption) -> String? {
+        askedIndex(option).flatMap { askedQuestion?.optionDetail(at: $0) }
     }
 
     /// The answer the terminal has the focus on, which Enter gives. None
@@ -475,7 +485,7 @@ private struct BlockedDialogCard: View {
         optionRows(dialog.options.filter { $0.role == .answer }) { option in
             let asked = asked(option)
             return BlockedOptionRow(
-                label: asked?.label ?? option.label, detail: asked?.detail,
+                label: asked?.label ?? option.label, detail: askedDetail(option) ?? option.detail,
                 mark: .choice(option.ordinal == chosenAnswer)
             ) {
                 showPreview(of: option.ordinal)
@@ -507,6 +517,7 @@ private struct BlockedDialogCard: View {
     private var choices: some View {
         if dialog.subject.showsPreviews {
             previewChoices
+                .disabled(dialog.answersHeld)
         } else if dialog.kind == .ompQuestion, dialog.focus.notesText != nil {
             EmptyView()
         } else if dialog.kind == .ompQuestion,
@@ -519,7 +530,8 @@ private struct BlockedDialogCard: View {
         } else if isMultiSelect {
             optionRows(dialog.options.filter { $0.role == .answer }) { option in
                 BlockedOptionRow(
-                    label: option.label, detail: option.detail, mark: .check(selection.contains(option.ordinal)),
+                    label: option.label, detail: option.detail ?? askedDetail(option),
+                    mark: .check(selection.contains(option.ordinal)),
                     accessory: noteAccessory(option)
                 ) {
                     selection.formSymmetricDifference([option.ordinal])
@@ -642,7 +654,8 @@ private struct BlockedDialogCard: View {
                     MainActorContent {
                         let ordinal = index + 1
                         BlockedOptionRow(
-                            label: option.label, detail: option.detail, mark: .choice(ordinal == currentIndex)
+                            label: option.label, detail: asked.optionDetail(at: index),
+                            mark: .choice(ordinal == currentIndex)
                         ) {
                             perform(.choose(ordinal: ordinal))
                         }
@@ -786,8 +799,9 @@ private struct BlockedDialogCard: View {
     }
 
     private func answerRow(_ option: DialogOption) -> BlockedOptionRow {
-        BlockedOptionRow(
-            label: option.label, detail: option.detail, emphasis: emphasis(of: option),
+        let detail = option.detail ?? (option.role == .answer ? askedDetail(option) : nil)
+        return BlockedOptionRow(
+            label: option.label, detail: detail, emphasis: emphasis(of: option),
             accessory: noteAccessory(option)
         ) {
             perform(.choose(ordinal: option.ordinal))
@@ -855,9 +869,6 @@ private struct BlockedDialogCard: View {
         case .claudeQuestion where dialog.subject.showsPreviews:
             previewAnswer
         case .claudeQuestion, .agyQuestion, .devinQuestion, .droidQuestion, .droidSpecFeedback:
-            // agy's `Write-in...` names a row, not what to type: its fields
-            // say what the form's pages say. Claude's card keeps the row
-            // label Claude draws.
             if writeInWithSelection != nil {
                 VStack(alignment: .leading, spacing: 10) {
                     BlockedTextField(
@@ -1218,9 +1229,15 @@ private struct BlockedCollapsedBar: View {
             .buttonStyle(.borderless)
             .disabled(!store.canStop)
         }
-        Button {
-            store.isCollapsed = false
-        } label: {
+        BlockedShowButton { store.isCollapsed = false }
+    }
+}
+
+struct BlockedShowButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
             Label("Show", systemImage: "chevron.up")
                 .labelStyle(.titleAndIcon)
                 .padding(.horizontal, 12)
@@ -1295,9 +1312,10 @@ extension BlockedDialog {
         case .claudeFetch, .codexNetwork: "globe"
         case .claudePlan, .devinPlan, .droidSpec, .droidSpecAutonomy, .droidSpecFeedback: "list.bullet"
         case .claudeQuestion, .claudeQuestionReview, .codexQuestion, .codexAsyncCollapsed, .codexAsyncQuestion,
-            .ompQuestion, .ompQuestionReview, .grokQuestion, .openCodeQuestion, .agyQuestion, .devinQuestion, .droidQuestion, .droidQuestionReview:
+            .ompQuestion, .ompQuestionReview, .grokQuestion, .openCodeQuestion, .agyQuestion, .devinQuestion, .droidQuestion, .droidQuestionReview, .piQuestion:
             "questionmark.circle"
-        case .claudeWorkspaceTrust, .codexWorkspaceTrust, .agyWorkspaceTrust, .devinWorkspaceTrust, .droidWorkspaceTrust: "folder"
+        case .claudeWorkspaceTrust, .codexWorkspaceTrust, .agyWorkspaceTrust, .devinWorkspaceTrust, .droidWorkspaceTrust,
+            .piWorkspaceTrust: "folder"
         case .grokCancelTurn, .grokFork: "arrow.triangle.branch"
         case .ompApproval, .grokPermission, .openCodePermission, .devinPermission, .droidPermission:
             subject.command != nil ? "terminal" : subject.filePath != nil ? "doc.text" : "hand.raised"
@@ -1344,7 +1362,7 @@ enum BlockedCardStyle {
 /// What a dialog asks about, in a column as wide for every glyph so titles
 /// line up. The column grows with the text, or a large glyph would reach
 /// the title beside it.
-private struct BlockedCardSymbol: View {
+struct BlockedCardSymbol: View {
     let name: String
     @ScaledMetric(relativeTo: .body) private var width: CGFloat = 22
 
@@ -1413,6 +1431,7 @@ struct BlockedCardFooter: View {
     /// A quieter way out than Stop, at the trailing edge: Claude's `Chat
     /// about this` on a question form.
     var asideTitle: String? = nil
+    var canAside: Bool? = nil
     var aside: () -> Void = {}
     /// Shows or hides the key pad, where options cover most answers.
     var keys: Binding<Bool>? = nil
@@ -1453,7 +1472,7 @@ struct BlockedCardFooter: View {
                         Spacer(minLength: 0)
                         if let asideTitle {
                             Button(asideTitle, action: aside)
-                                .disabled(!isReady)
+                                .disabled(!(canAside ?? isReady))
                         }
                         if let openTerminal {
                             Button(action: openTerminal) {
@@ -1678,6 +1697,7 @@ struct BlockedTextField: View {
     var isFocused: FocusState<Bool>.Binding
     var isMultiline = false
     var keyboardType: UIKeyboardType = .default
+    @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
         HStack(alignment: isMultiline ? .top : .center, spacing: 10) {
@@ -1712,6 +1732,7 @@ struct BlockedTextField: View {
         // The whole row takes the tap, not only the text's line.
         .contentShape(BlockedCardStyle.shape)
         .onTapGesture { isFocused.wrappedValue = true }
+        .opacity(isEnabled ? 1 : 0.45)
     }
 }
 
@@ -1805,7 +1826,7 @@ struct BlockedOptionPreview: View {
 
 /// A file dialog's content: an edit's lines tinted by their `+` or `-`
 /// mark, which follows the line number.
-private struct BlockedChangeBox: View {
+struct BlockedChangeBox: View {
     let lines: [String]
     let marksChanges: Bool
 

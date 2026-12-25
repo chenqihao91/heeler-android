@@ -183,6 +183,8 @@ Unavailable or different off Apple:
 
 HeelerPlatformCompat adds SwiftUI's `move(fromOffsets:toOffset:)` and `remove(atOffsets:)` (same result as
 SwiftUI's in all 2,048 cases up to 7 elements, checked on macOS) and UTType's image and video types with `init?(_:)`.
+It also has `autoreleasepool`, which runs its body, and an uninhabited `CGImage`: an API that passes a `CGImage?`
+along, such as the prepared image's thumbnail, compiles off Apple and always carries nil there.
 
 Still unverified: no seam has an Android implementation yet; corelibs WebSocket over the SDK's curl is not
 exercised; HeelerDomain's tests do not run on Android.

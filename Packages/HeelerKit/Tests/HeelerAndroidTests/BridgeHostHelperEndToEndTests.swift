@@ -56,7 +56,7 @@ struct BridgeHostHelperEndToEndTests {
         #expect(helper[path: "sheet", "remove", "title"] as? String == "Remove the Host Helper?")
 
         try await bridge.call("helper.linger", ["hostId": hostID], timeout: .seconds(120))
-        helper = try await snapshot(bridge) { Self.settled($0, "0.5.25") }
+        helper = try await snapshot(bridge) { Self.settled($0, Self.shippedVersion) }
         #expect(helper[path: "sheet", "detail"] as? String == "The Host Helper is running.")
         #expect(helper[path: "sheet", "linger"] == nil)
         #expect(helper[path: "row", "mark"] == nil)
@@ -92,6 +92,15 @@ struct BridgeHostHelperEndToEndTests {
             throw error
         }
     }
+
+    /// The Helper version the app ships (plugin/helper/manifest.json), which
+    /// the Host reads once it is installed.
+    private static let shippedVersion: String = {
+        let manifest = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../../../plugin/helper/manifest.json").standardized
+        let json = (try? Data(contentsOf: manifest)).flatMap { try? JSONSerialization.jsonObject(with: $0) } as? JSON
+        return json?["version"] as? String ?? "unreadable \(manifest.path)"
+    }()
 
     private static func value(_ helper: JSON) -> String? {
         helper[path: "row", "value"] as? String

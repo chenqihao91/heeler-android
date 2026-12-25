@@ -198,9 +198,10 @@ extension HeelerBridge {
             coreKernel: { [weak console] in console?.hostCoreKernels[$0] },
             noteTmuxPaths: { [weak hostStore] id, paths in try? hostStore?.noteTmuxPaths(paths, for: id) },
             notePlugin: { [weak self, weak console] id, status in
-                console?.invalidateHostIntegrationCaches(for: id)
+                console?.notePluginStatus(status, for: id)
                 self?.hostUpdates?.notePlugin(status, for: id)
             },
+            invalidatePluginCache: { [weak console] id in console?.invalidatePluginCache(for: id) },
             noteRexSocket: { [weak hostStore] id, socket in try? hostStore?.noteRexSocket(socket, for: id) },
             borrowHostHelperConnection: { [weak console] host in
                 await console?.liveHostHelperConnection(for: HostMachine.Connection(host), preferring: host.id)

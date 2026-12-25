@@ -124,6 +124,9 @@ extension HeelerBridge {
             case .toolGroup(let group):
                 snapshot.kind = "group"
                 snapshot.group = GroupSnapshot(group)
+            case .swarm(let swarm):
+                snapshot.kind = "swarm"
+                snapshot.swarm = SwarmSnapshot(swarm)
             default:
                 guard case .entry(let id) = row.id, let message = message(row, id: id.rawValue, chat) else { continue }
                 snapshot.message = id.rawValue
@@ -174,7 +177,7 @@ extension HeelerBridge {
             var message = MessageSnapshot(id: id, role: "divider", text: divider.detail ?? divider.kind.rawValue)
             message.divider = DividerSnapshot(kind: divider.kind.rawValue, detail: divider.detail)
             return message
-        case .pending, .olderHistory, .turnHeader, .toolGroup:
+        case .pending, .olderHistory, .turnHeader, .toolGroup, .swarm:
             return nil
         }
     }
@@ -195,6 +198,7 @@ extension HeelerBridge {
         case .turn(let entry): "turn:\(entry.rawValue)"
         case .group(let entry): "group:\(entry.rawValue)"
         case .liveGroup(let entry): "liveGroup:\(entry.rawValue)"
+        case .swarm(let entry, let kind): "swarm:\(SwarmSnapshot.kind(kind)):\(entry.rawValue)"
         }
     }
 
@@ -207,6 +211,7 @@ extension HeelerBridge {
         case .notice(let notice) where notice.kind == .information: "information"
         case .tool, .reasoning, .toolGroup: "step"
         case .turnHeader: "turn"
+        case .swarm(let swarm): swarm.kind == .passed ? "swarmPassed" : "swarm"
         case .divider: "divider"
         case .olderHistory: "older"
         case .assistant, .plan, .questions, .notice: "text"
@@ -218,7 +223,8 @@ extension HeelerBridge {
     struct RowSnapshot: Encodable {
         let id: String
         var kind: String
-        /// `user`, `information`, `step`, `turn`, `divider`, `older` or `text`.
+        /// `user`, `information`, `step`, `turn`, `swarm`, `swarmPassed`,
+        /// `divider`, `older` or `text`.
         let spacing: String
         var parent: String?
         var nested: Bool?
@@ -228,6 +234,7 @@ extension HeelerBridge {
         var older: OlderSnapshot?
         var turn: TurnSnapshot?
         var group: GroupSnapshot?
+        var swarm: SwarmSnapshot?
         /// What Copy and Select Text take (`ChatRow.copyText`).
         var copyText: String?
         /// The row selects its text in place, with Copy Message beside the
@@ -491,6 +498,36 @@ extension HeelerBridge {
             case .failed(let message):
                 state = "failed"
                 self.message = message
+            }
+        }
+    }
+
+    /// An Antigravity CLI Swarm's line in Chat, worded as iOS's
+    /// `ChatSwarmTimelineRow`: `started` (the tasks the Agent handed out),
+    /// `finished` (the round's result) or `passed` (members a message went to).
+    struct SwarmSnapshot: Encodable {
+        let kind: String
+        let text: String
+
+        init(_ row: ChatSwarmRow) {
+            kind = Self.kind(row.kind)
+            switch row.subject {
+            case .started(let tasks):
+                text = String(localized: "Started \(tasks) tasks")
+            case .finished(let finished):
+                text = finished
+            case .passed(let members):
+                text = members.count == 1
+                    ? String(localized: "Passed to \(members[0])")
+                    : String(localized: "Passed to \(members.count) members")
+            }
+        }
+
+        static func kind(_ kind: ChatSwarmRow.Kind) -> String {
+            switch kind {
+            case .started: "started"
+            case .finished: "finished"
+            case .passed: "passed"
             }
         }
     }

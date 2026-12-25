@@ -91,14 +91,14 @@ private class CardActions(val chat: Int, val scope: kotlinx.coroutines.Coroutine
 }
 
 @Composable
-fun BlockedCard(chat: Int, blocked: Blocked, chrome: CardChrome? = null) {
+fun BlockedCard(chat: Int, blocked: Blocked, chrome: CardChrome? = null, onShowTerminal: () -> Unit = {}) {
     val scope = rememberCoroutineScope()
     var failure by remember(blocked) { mutableStateOf<String?>(null) }
     val actions = remember(chat, scope) { CardActions(chat, scope) { failure = it } }
     ComposerCard(Modifier.testTag("blocked-card"), chrome) {
         Column(Modifier.fillMaxWidth().padding(14.dp).animateContentSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             val form = blocked.form
-            if (form != null) FormCard(blocked, form, actions) else DialogCard(blocked, actions)
+            if (form != null) FormCard(blocked, form, actions) else DialogCard(blocked, actions, onShowTerminal)
             failure?.let { Text(it, color = LocalIos.current.errorInk, style = IosType.footnote) }
         }
     }
@@ -117,7 +117,7 @@ private fun CardHeader(symbol: String, title: String, detail: String?, acting: B
 }
 
 @Composable
-private fun DialogCard(blocked: Blocked, actions: CardActions) {
+private fun DialogCard(blocked: Blocked, actions: CardActions, onShowTerminal: () -> Unit) {
     val ios = LocalIos.current
     val options = blocked.options.associateBy { it.ordinal }
     var addingNote by remember(blocked.kind, blocked.title) { mutableStateOf(false) }
@@ -132,8 +132,13 @@ private fun DialogCard(blocked: Blocked, actions: CardActions) {
         if (!addingNote) Choices(blocked, options, enabled, actions)
         blocked.note?.let { Text(it, style = IosType.footnote, color = ios.secondaryLabel) }
     }
-    blocked.entry?.let { entry -> Entry(entry, enabled, addingNote, { addingNote = it }, actions) }
-    CardFooter(blocked.notice, blocked.stopTitle, enabled, blocked.canStop, { actions.act("dismiss") }, blocked.aside) {
+    // Held answers (text in the program's input box) leave only Stop and the terminal.
+    val live = enabled && !blocked.answersHeld
+    blocked.entry?.let { entry -> Entry(entry, live, addingNote, { addingNote = it }, actions) }
+    CardFooter(
+        blocked.notice, blocked.stopTitle, live, blocked.canStop, { actions.act("dismiss") }, blocked.aside,
+        openTerminal = onShowTerminal.takeIf { blocked.openTerminal },
+    ) {
         blocked.aside?.let { actions.act("choose", it.ordinal) }
     }
 }
@@ -435,7 +440,7 @@ private fun Entry(entry: CardEntry, enabled: Boolean, addingNote: Boolean, setAd
 @Composable
 private fun CardFooter(
     notice: String?, stopTitle: String?, ready: Boolean, canStop: Boolean, stop: () -> Unit,
-    aside: BlockedOption?, onAside: () -> Unit,
+    aside: BlockedOption?, openTerminal: (() -> Unit)? = null, onAside: () -> Unit,
 ) {
     val ios = LocalIos.current
     notice?.let {
@@ -444,7 +449,7 @@ private fun CardFooter(
             Text(it, style = IosType.footnote, color = ios.secondaryLabel)
         }
     }
-    if (stopTitle != null || aside != null) {
+    if (stopTitle != null || aside != null || openTerminal != null) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             stopTitle?.let {
                 Text(
@@ -459,6 +464,15 @@ private fun CardFooter(
                     it.label, style = IosType.subheadline, color = ios.accent,
                     modifier = Modifier.alpha(if (ready) 1f else 0.45f).clickable(enabled = ready, onClick = onAside).padding(vertical = 8.dp),
                 )
+            }
+            openTerminal?.let {
+                Row(
+                    Modifier.padding(start = 16.dp).clickable(onClick = it).padding(vertical = 8.dp).testTag("blocked-open-terminal"),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(Glyphs.Terminal, null, Modifier.size(15.dp), tint = ios.accent)
+                    Text("Open in Terminal", style = IosType.subheadline, color = ios.accent)
+                }
             }
         }
     }
@@ -510,8 +524,9 @@ private fun FormCard(blocked: Blocked, form: QuestionFormSpec, actions: CardActi
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             question.header?.takeIf { it.isNotEmpty() }?.let { Text(it, style = IosType.caption, fontWeight = FontWeight.Medium, color = ios.secondaryLabel) }
             Text(question.text, style = IosType.body, fontWeight = FontWeight.SemiBold, color = ios.label)
+            question.rangeHint?.let { Text(it, style = IosType.footnote, color = ios.secondaryLabel) }
         }
-        OptionGroup {
+        if (question.options.isNotEmpty()) OptionGroup {
             question.options.forEachIndexed { index, option ->
                 if (question.multiSelect) {
                     OptionRow(option.label, option.detail, divided = index > 0, mark = Mark.Check(index in selections[page]), enabled = ready) {

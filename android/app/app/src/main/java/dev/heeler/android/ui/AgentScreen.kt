@@ -265,7 +265,7 @@ private fun ShellMoreMenu(hostId: String, row: ShellRow?, expanded: Boolean, onB
                 MenuSection(listOf(MenuItem("Back to Console", Glyphs.ChevronLeft, onClick = onBack))),
                 MenuSection(
                     listOfNotNull(
-                        row?.copyPaneId?.let { id -> MenuItem("Copy Pane ID", Glyphs.Number, subtitle = id) { copyText(context, "Pane ID", id) } },
+                        row?.copyPaneId?.let { id -> copyPaneIdItem(context, id) },
                         MenuItem("Close Terminal", Glyphs.Trash, destructive = true) { confirming = true }.takeIf { row?.closes == true },
                     ),
                     title = row?.title,

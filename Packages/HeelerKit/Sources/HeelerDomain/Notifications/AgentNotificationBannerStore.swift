@@ -56,6 +56,7 @@ package final class AgentNotificationBannerStore {
     @ObservationIgnored private let triggers:
         @MainActor (Host.ID) -> NotificationTriggerPreferences?
     @ObservationIgnored private let playSound: @MainActor () -> Void
+    @ObservationIgnored private let isSoundEnabled: @MainActor () -> Bool
     @ObservationIgnored private let rexRecipient: @MainActor (ConsoleAgent.ID) -> RexBannerRecipient?
     @ObservationIgnored private let verifyRexRecipient: @MainActor (ConsoleAgent.ID, RexBannerRecipient) async -> Bool
 
@@ -74,6 +75,7 @@ package final class AgentNotificationBannerStore {
         presentedAgent: @escaping @MainActor () -> ConsoleAgent.ID?,
         triggers: @escaping @MainActor (Host.ID) -> NotificationTriggerPreferences?,
         playSound: @escaping @MainActor () -> Void = { AudioServicesPlayAlertSound(1007) },
+        isSoundEnabled: @escaping @MainActor () -> Bool = { true },
         rexRecipient: @escaping @MainActor (ConsoleAgent.ID) -> RexBannerRecipient? = { _ in nil },
         verifyRexRecipient: @escaping @MainActor (ConsoleAgent.ID, RexBannerRecipient) async -> Bool = { _, _ in false }
     ) {
@@ -82,6 +84,7 @@ package final class AgentNotificationBannerStore {
         self.presentedAgent = presentedAgent
         self.triggers = triggers
         self.playSound = playSound
+        self.isSoundEnabled = isSoundEnabled
         self.rexRecipient = rexRecipient
         self.verifyRexRecipient = verifyRexRecipient
     }
@@ -198,7 +201,7 @@ package final class AgentNotificationBannerStore {
             alert: AgentNotificationRenderer.alert(
                 workspace: agent.workspaceLabel, agentKind: agent.agent.kind, status: status),
             rexRecipient: recipient)
-        playSound()
+        if isSoundEnabled() { playSound() }
         armDismissal()
     }
 

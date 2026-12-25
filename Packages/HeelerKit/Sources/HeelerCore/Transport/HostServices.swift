@@ -120,6 +120,16 @@ package protocol HostServices: HarnessConfigFileAccess, HostFileHeadAndTailReadi
     /// grouped into families and effort levels for Chat's model menu.
     func listAgyModels() async throws -> [AgyModelCatalog.Choice]
 
+    func runPiQuestionAnswer(_ script: Data) async throws -> String
+
+    func runAgyMemberScript(_ script: Data, isAnswer: Bool) async throws -> String
+
+    func runAgentMessage(_ script: Data) async throws -> String
+
+    func runPiModelBridge(_ script: Data) async throws -> String
+
+    func openWebSocket(socketPath: String) async throws -> any HostWebSocket
+
     /// Reads one byte range of a Host file. A file that only ever grows — an
     /// Agent's session transcript — is followed by asking for what has not
     /// been read yet, so a screen can show a running figure without pulling
@@ -155,6 +165,8 @@ package protocol HostServices: HarnessConfigFileAccess, HostFileHeadAndTailReadi
     func scanConversations(_ request: HostConversationScan.Request) async throws -> HostConversationScan.Listing
 
     func skimTranscript(_ request: HostTranscriptSkim.Request) async throws -> HostTranscriptSkim.Page
+
+    func scanSwarm(_ request: HostSwarmScan.Request) async throws -> HostSwarmScan.Page
 
     /// Replaces one Host text file only while it still holds `expected`, or while
     /// there is none when `expected` is nil, and otherwise throws
@@ -200,6 +212,26 @@ package extension HostServices {
 
     func listAgyModels() async throws -> [AgyModelCatalog.Choice] {
         []
+    }
+
+    func runPiQuestionAnswer(_ script: Data) async throws -> String {
+        throw TransportError.hostFeatureUnavailable(feature: String(localized: "Chat"))
+    }
+
+    func runAgyMemberScript(_ script: Data, isAnswer: Bool) async throws -> String {
+        throw TransportError.hostFeatureUnavailable(feature: String(localized: "Chat"))
+    }
+
+    func runAgentMessage(_ script: Data) async throws -> String {
+        throw TransportError.hostFeatureUnavailable(feature: String(localized: "Chat"))
+    }
+
+    func runPiModelBridge(_ script: Data) async throws -> String {
+        throw TransportError.hostFeatureUnavailable(feature: String(localized: "Chat"))
+    }
+
+    func openWebSocket(socketPath: String) async throws -> any HostWebSocket {
+        throw TransportError.hostFeatureUnavailable(feature: String(localized: "Chat"))
     }
 
     func readSkillFile(atPath path: String) async throws -> String {
@@ -253,6 +285,10 @@ package extension HostServices {
     }
 
     func skimTranscript(_ request: HostTranscriptSkim.Request) async throws -> HostTranscriptSkim.Page {
+        throw TransportError.hostFeatureUnavailable(feature: String(localized: "Chat"))
+    }
+
+    func scanSwarm(_ request: HostSwarmScan.Request) async throws -> HostSwarmScan.Page {
         throw TransportError.hostFeatureUnavailable(feature: String(localized: "Chat"))
     }
 

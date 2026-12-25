@@ -7,7 +7,10 @@ import HeelerCore
 /// guessing Enter's role.
 package enum PiInputBoxDetector {
     package static func detect(_ screen: ANSIScreen, program: ChatProgram) -> InputBoxState {
-        if program == .omp, let band = ompBand(screen) { return band }
+        if program == .omp {
+            if let band = ompBand(screen) { return band }
+            if isOMPBtwHistoryOverlay(screen) { return .overlay("BTW history") }
+        }
         let rows = screen.rows
         // Prefer the last editor on screen; rules in a tool's output above
         // it must never be mistaken for the input box.
@@ -35,14 +38,16 @@ package enum PiInputBoxDetector {
             }
             guard hasCursor else { continue }
             if program == .pi {
-                // Stock Pi's footer is a pwd row then a stats row, right
-                // under the editor; extension statuses may follow. A
-                // completion list draws between the editor and the footer.
-                guard let stats = rows.indices.dropFirst(bottom + 2).first(where: { piStats(rows[$0].trimmedText) })
+                guard let stats = rows.indices.dropFirst(bottom + 1).first(where: { piStats(rows[$0].trimmedText) })
                 else {
                     return .unknown(String(localized: "Pi's footer is not recognized. Continue in the Agent terminal."))
                 }
-                if stats != bottom + 2 { return .overlay(rows[bottom + 1].trimmedText) }
+                let firstBelow = rows[bottom + 1].trimmedText
+                if stats > bottom + 2
+                    || (stats == bottom + 2 && (firstBelow.hasPrefix("→ ") || firstBelow.hasPrefix("❯ ")))
+                {
+                    return .overlay(firstBelow)
+                }
             } else {
                 // Every nonblank row below OMP's editors is footer chrome.
                 // Suggestions or an extension popup suspend sending.
@@ -137,6 +142,13 @@ package enum PiInputBoxDetector {
             && row.runs.contains { $0.style.background != nil }
     }
 
+    private static func isOMPBtwHistoryOverlay(_ screen: ANSIScreen) -> Bool {
+        let nonBlank = screen.rows.map(\.trimmedText).filter { !$0.isEmpty }
+        guard let first = nonBlank.first, let last = nonBlank.last else { return false }
+        return first.hasPrefix("╭─ BTW history") && first.hasSuffix("╮")
+            && last.hasPrefix("╰") && last.hasSuffix("╯")
+    }
+
     private static func ompIdleBand(_ header: String) -> Bool {
         header.hasPrefix("\u{E0B6} \u{F0D57} ") || header.prefixMatch(of: #/π(?:-[^\s>]+)? > /#) != nil
     }
@@ -180,11 +192,10 @@ package enum PiInputBoxDetector {
 
     private static let ompHintIcons: Set<Character> = ["\u{F0636}", "\u{F0312}", "\u{21E7}", "\u{21E5}"]
 
-    /// Pi's footer stats: context use such as `0.0%/500k` or `?/200k`.
-    /// Narrow panes cut the row with `...`, possibly before the gauge, so
-    /// a cut row starting like the token, cost or gauge fields also counts.
     private static func piStats(_ text: String) -> Bool {
-        if text.range(of: #"(?:\d+\.\d%|\?)/\d+(?:\.\d+)?[kM]?"#, options: .regularExpression) != nil { return true }
+        if text.range(of: #"(?:\d+(?:\.\d+)?%|\?)\s*/\s*\d+(?:\.\d+)?[kM]?"#, options: .regularExpression) != nil {
+            return true
+        }
         guard text.hasSuffix("..."), let first = text.first else { return false }
         return first.isNumber || "↑↓RWC$?".contains(first)
     }

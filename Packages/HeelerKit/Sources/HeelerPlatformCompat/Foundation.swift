@@ -39,6 +39,11 @@ extension Substring {
     }
 }
 
+/// Android and Linux have no autorelease pools, so the body just runs.
+public func autoreleasepool<Result>(invoking body: () throws -> Result) rethrows -> Result {
+    try body()
+}
+
 /// A platform service this build has no implementation of, or whose
 /// implementation the host app has not installed.
 public struct PlatformServiceUnavailable: LocalizedError, Equatable, Sendable {

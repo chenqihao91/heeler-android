@@ -152,6 +152,10 @@ package final class HostConsoleProjection: ConsoleHostProjection {
             for await _ in session.latencyUpdates {
                 guard !Task.isCancelled, !self.hasEnded else { return }
                 self.latency = session.currentLatency
+                HostLatencySampleStore.shared.record(
+                    session.currentLatency,
+                    routeID: session.currentRouteID,
+                    routes: self.host.routes)
                 if let onLatencyChange = self.onLatencyChange {
                     onLatencyChange()
                 } else {
@@ -394,6 +398,9 @@ package final class HostConsoleProjection: ConsoleHostProjection {
         files.skimTranscript = { request in
             try await session.withTransport { try await $0.skimTranscript(request) }
         }
+        files.scanSwarm = { request in
+            try await session.withTransport { try await $0.scanSwarm(request) }
+        }
         files.readHeadAndTail = { path, headBytes, tailBytes, expectedSize in
             try await session.withTransport {
                 try await $0.readHostFileHeadAndTailResult(
@@ -528,6 +535,48 @@ package final class HostConsoleProjection: ConsoleHostProjection {
             threads: threads, launchesOnSharedServer: CodexLaunch.launchesOnSharedServer(info) == true)
     }
 
+    package func codexSharedServerSocketPath(paneID: String) async throws -> String? {
+        let info = try await processInfo(paneID: paneID)
+        guard CodexLaunch.launchesOnSharedServer(info) == true,
+            let group = info.foregroundProcessGroupID
+        else { return nil }
+        let root = String(group)
+        let facts = try await withHostServices {
+            try await $0.readProcesses(
+                .init(
+                    pids: [root],
+                    valuesOf: [HerdrCoreSessionBinder.homeVariable, HerdrCoreSessionBinder.codexHomeVariable],
+                    readsOpenFiles: true,
+                    argumentsAmong: HerdrCoreSessionBinder.codexDaemonArguments,
+                    descendantsOf: root))
+        }
+        return Self.codexSharedServerSocketPath(info: info, root: root, facts: facts)
+    }
+
+    nonisolated package static func codexSharedServerSocketPath(
+        info: PaneProcessInfo, root: String, facts: [String: HostProcessReader.Facts]
+    ) -> String? {
+        guard CodexLaunch.launchesOnSharedServer(info) == true,
+            case .value(let descendants)? = facts[root]?.descendants
+        else { return nil }
+        let codexes = ([root] + descendants).compactMap { facts[$0] }.filter {
+            $0.name == ChatProgram.codex.rawValue && !HerdrCoreSessionBinder.isCodexDaemon($0)
+        }
+        guard !codexes.isEmpty else { return nil }
+        var homes: Set<String> = []
+        for codex in codexes {
+            guard case .value = codex.openFiles,
+                HerdrCoreSessionBinder.rollouts(heldBy: codex).isEmpty,
+                !HerdrCoreSessionBinder.holdsAThreadLock(codex),
+                let codexHome = HerdrCoreSessionBinder.configRoot(
+                    of: codex, variable: HerdrCoreSessionBinder.codexHomeVariable, underHome: ".codex")
+            else { return nil }
+            homes.insert(codexHome)
+        }
+        guard homes.count == 1, let codexHome = homes.first else { return nil }
+        return CodexLaunch.controlSocketPath(codexHome: codexHome)
+    }
+
     package func fileStager(beside _: String, keepingTo _: TerminalCorePin) -> FileStager {
         let session = session
         return { file, reporter in
@@ -591,9 +640,46 @@ package final class HostConsoleProjection: ConsoleHostProjection {
     /// Composer's one-shot delivery: prompts borrow this connection rather
     /// than dialing a parallel one or holding an RPC open for completion.
     package func promptAgent(_ params: AgentPromptParams) async throws -> Agent {
-        try await session.withTransportOnce { transport in
+        if let declaration = agentsByPane[params.target]?.agent.openCodeDeclaration, declaration.hasOwnName {
+            return try await typeIntoDeclaredOpenCode(declaration, paneID: params.target, refusesBlocked: true) {
+                try await $0.sendPaneInput(PaneSendInputParams(paneID: params.target, text: params.text))
+                try await Task.sleep(for: .milliseconds(300))
+                try await $0.sendPaneInput(PaneSendInputParams(paneID: params.target, keys: ["enter"]))
+            }
+        }
+        return try await session.withTransportOnce { transport in
             try await transport.promptAgent(params)
         }
+    }
+
+    @discardableResult
+    private func typeIntoDeclaredOpenCode(
+        _ declaration: OpenCodeDeclaration, paneID: String, refusesBlocked: Bool,
+        _ type: @escaping @Sendable (any Transport) async throws -> Void
+    ) async throws -> Agent {
+        try await session.withTransportOnce { transport in
+            let agent = try await transport.agentInfo(AgentTarget(target: paneID))
+            let foreground = try await transport.paneProcessInfo(paneID: paneID)
+            guard agent.openCodeDeclaration?.agent == declaration.agent,
+                Self.hasForeground(declaration, in: foreground)
+            else {
+                throw HerdrAPIError(
+                    code: "agent_not_found", message: "agent \(declaration.agent) is no longer in the foreground")
+            }
+            if refusesBlocked, agent.status == .blocked {
+                throw HerdrAPIError(code: "agent_blocked", message: "agent \(declaration.agent) is blocked")
+            }
+            try await type(transport)
+            return agent
+        }
+    }
+
+    private nonisolated static func hasForeground(
+        _ declaration: OpenCodeDeclaration, in info: PaneProcessInfo
+    ) -> Bool {
+        guard let group = info.foregroundProcessGroupID, let shell = info.shellPid else { return false }
+        return group != shell
+            || info.foregroundProcesses?.contains { $0.pid == group && $0.name == declaration.agent } == true
     }
 
     /// The Agent's screen as herdr renders it now, colors kept (`agent.read`).
@@ -601,6 +687,17 @@ package final class HostConsoleProjection: ConsoleHostProjection {
         let read = try await session.withTransport { transport in
             try await transport.readAgent(
                 AgentReadParams(source: .visible, target: paneID, format: .ansi, stripANSI: false))
+        }
+        let text = read.text
+        return await Task.detached(priority: .userInitiated) {
+            ANSIScreenDecoder.decode(text)
+        }.value
+    }
+
+    package func readAgentHistory(_ paneID: String, lines: Int) async throws -> ANSIScreen {
+        let read = try await session.withTransport { transport in
+            try await transport.readAgent(
+                AgentReadParams(source: .recent, target: paneID, format: .ansi, lines: lines, stripANSI: false))
         }
         let text = read.text
         return await Task.detached(priority: .userInitiated) {
@@ -621,6 +718,12 @@ package final class HostConsoleProjection: ConsoleHostProjection {
 
     /// Presses keys in the Agent's program (`agent.send_keys`).
     package func sendAgentKeys(_ keys: [String], to paneID: String) async throws {
+        if let declaration = agentsByPane[paneID]?.agent.openCodeDeclaration, declaration.hasOwnName {
+            try await typeIntoDeclaredOpenCode(declaration, paneID: paneID, refusesBlocked: false) {
+                try await $0.sendPaneInput(PaneSendInputParams(paneID: paneID, keys: keys))
+            }
+            return
+        }
         try await session.withTransportOnce { transport in
             try await transport.sendAgentKeys(AgentSendKeysParams(keys: keys, target: paneID))
         }
@@ -635,8 +738,19 @@ package final class HostConsoleProjection: ConsoleHostProjection {
 
     @discardableResult
     package func startAgent(_ request: AgentLaunchRequest) async throws -> Agent {
+        let launch: AgentLaunchRequest
+        if request.cwd == nil, let workspaceID = request.workspaceID,
+            let directory = workspaces.first(where: { $0.id == workspaceID })?.launchDirectory
+        {
+            launch = AgentLaunchRequest(
+                kind: request.kind, name: request.name, arguments: request.arguments,
+                workspaceID: workspaceID, cwd: directory, tabLabel: request.tabLabel,
+                environment: request.environment)
+        } else {
+            launch = request
+        }
         let agent = try await session.withTransportOnce { transport in
-            try await transport.startAgent(request)
+            try await transport.startAgent(launch)
         }
         scheduleResync()
         return agent
@@ -662,6 +776,22 @@ package final class HostConsoleProjection: ConsoleHostProjection {
         }
         scheduleResync()
         return agent
+    }
+
+    package func recordLaunchPreset(_ name: String, paneID: String) {
+        Task { [weak self, session] in
+            do {
+                try await session.withTransportOnce { transport in
+                    try await transport.reportPaneMetadata(
+                        PaneReportMetadataParams(
+                            paneID: paneID, source: "heeler",
+                            tokens: [AgentRowToken.launchPreset.rawValue: name]))
+                }
+            } catch {
+                return
+            }
+            self?.scheduleResync()
+        }
     }
 
     package func availableAgentKinds() async throws -> [SupportedAgentKind] {
@@ -952,6 +1082,13 @@ package final class HostConsoleProjection: ConsoleHostProjection {
         scheduleResync()
     }
 
+    package func renameTab(_ tabID: String, label: String) async throws {
+        try await session.withTransportOnce { transport in
+            _ = try await transport.renameTab(TabRenameParams(label: label, tabID: tabID))
+        }
+        scheduleResync()
+    }
+
     /// Renames a workspace (#98). `workspace.renamed` is already a
     /// membership event, so renames from other clients converge too; the
     /// post-RPC resync just makes our own rename land without waiting on the
@@ -1193,7 +1330,9 @@ package final class HostConsoleProjection: ConsoleHostProjection {
         terminalsByPane = builder.terminalRows(agents: nextAgents, liveChange: liveChange)
         latestPaneChanges.removeAll(keepingCapacity: true)
         workspacesByID = builder.workspaceByID
-        workspaces = builder.workspaceRows()
+        workspaces = builder.workspaceRows { workspaceID in
+            ConsolePaneRowBuilder.launchDirectory(ofWorkspace: workspaceID, in: snapshot)
+        }
         pruneReceiptsReintroducedByCurrentSnapshot(
             requestGeneration: requestGeneration)
         reconcileUnconfirmedWorktreeRemovals(requestGeneration: requestGeneration)
@@ -1254,6 +1393,11 @@ package final class HostConsoleProjection: ConsoleHostProjection {
         }
         var changed = false
         if let current = agentsByPane[pane.paneID] {
+            if current.agent.terminalID == pane.terminalID, pane.agent == current.agent.reportedKind,
+                OpenCodeDeclaration(agent: pane.agent, tokens: pane.tokens ?? [:]) != current.agent.openCodeDeclaration
+            {
+                scheduleResync()
+            }
             var row = current
             row.updateDirectory(from: pane)
             row.updateTitles(from: pane)

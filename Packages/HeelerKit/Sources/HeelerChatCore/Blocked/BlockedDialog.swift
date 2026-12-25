@@ -65,6 +65,9 @@ package enum BlockedDialogKind: String, Sendable, Hashable, CaseIterable {
     /// prompt: `Yes, I trust this folder`, or `No, exit`.
     case agyWorkspaceTrust
 
+    case piQuestion
+    case piWorkspaceTrust
+
     case devinWorkspaceTrust, devinPermission, devinQuestion, devinPlan
     case droidWorkspaceTrust, droidPermission, droidQuestion, droidQuestionReview
     case droidSpec, droidSpecAutonomy, droidSpecFeedback
@@ -82,6 +85,8 @@ package enum BlockedDialogKind: String, Sendable, Hashable, CaseIterable {
             .droid
         case .ompApproval, .ompQuestion, .ompQuestionReview:
             .omp
+        case .piQuestion, .piWorkspaceTrust:
+            .pi
         case .grokPermission, .grokQuestion, .grokCancelTurn, .grokFork:
             .grok
         case .openCodePermission, .openCodeQuestion:
@@ -293,6 +298,7 @@ package struct DialogSubject: Sendable, Hashable {
     /// Claude's question review page: question and answer pairs. Oh My
     /// Pi's names each question by its tab.
     package var reviewAnswers: [ReviewAnswer] = []
+    package var reviewAnswerItems: [[String]?] = []
     /// Claude question: its options have previews, drawn in a box beside
     /// them. A digit only moves the focus there, Enter answers, `n` opens
     /// the question's notes, and no row takes a typed answer.
@@ -358,6 +364,7 @@ package struct DialogSubject: Sendable, Hashable {
         ompNoteTarget: String? = nil,
         questionHeaders: [String] = [],
         reviewAnswers: [ReviewAnswer] = [],
+        reviewAnswerItems: [[String]?] = [],
         showsPreviews: Bool = false,
         previewLines: [String] = [],
         previewCutNote: String? = nil,
@@ -388,6 +395,7 @@ package struct DialogSubject: Sendable, Hashable {
         self.ompNoteTarget = ompNoteTarget
         self.questionHeaders = questionHeaders
         self.reviewAnswers = reviewAnswers
+        self.reviewAnswerItems = reviewAnswerItems
         self.showsPreviews = showsPreviews
         self.previewLines = previewLines
         self.previewCutNote = previewCutNote
@@ -440,7 +448,17 @@ package struct BlockedDialog: Sendable, Hashable {
     /// An Oh My Pi question whose composer holds focus (draft guard or
     /// focus released to the composer) takes no answer, only Stop.
     package var answersHeldByDraft: Bool {
-        [.ompQuestion, .ompQuestionReview].contains(kind) && focus.composerDraftGuard
+        [.ompQuestion, .ompQuestionReview, .claudeQuestion, .claudeQuestionReview].contains(kind)
+            && focus.composerDraftGuard
+    }
+
+    package func holdingDraft() -> BlockedDialog {
+        var focus = focus
+        focus.composerDraftGuard = true
+        return BlockedDialog(
+            kind: kind, title: title, sourceSuffix: sourceSuffix, positionLabel: positionLabel, body: body,
+            progress: progress, options: options, rows: rows, fingerprint: fingerprint, focus: focus,
+            subject: subject, note: DialogPlanError.inputBoxTextNotice)
     }
 
     /// Whether the card should disable answer controls while keeping Stop
@@ -585,10 +603,10 @@ package enum BlockedDialogParser {
         case .grok: GrokDialogParser.parse(screen)
         case .opencode: OpenCodeDialogParser.parse(screen)
         case .agy: AgyDialogParser.parse(screen)
-        // Pi has no dialog parser yet.
         case .droid: DroidDialog.parse(screen)
         case .devin: DevinDialog.parse(screen)
-        case .pi, .amp: .none
+        case .pi: PiDialogParser.parse(screen)
+        case .amp: .none
         }
     }
 }

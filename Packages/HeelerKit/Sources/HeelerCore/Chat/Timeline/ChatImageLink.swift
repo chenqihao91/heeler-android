@@ -137,7 +137,7 @@ package enum ChatImageLink {
     /// Globs, URLs other than `file:`, and bare extensions name no file.
     package static func path(written value: String) -> String? {
         let path = value.trimmingCharacters(in: .whitespaces)
-        guard !path.isEmpty, path.utf8.count <= 4_096,
+        guard !path.isEmpty, path.utf8.count <= 4_096, !path.contains("…"),
             path.rangeOfCharacter(from: .controlCharacters) == nil,
             path.rangeOfCharacter(from: .newlines) == nil
         else { return nil }
@@ -621,7 +621,7 @@ package enum ChatFileLink: AttributedStringKey {
                     end = text.index(before: end)
                 }
                 let shown = String(text[token.startIndex..<end])
-                guard let path = written(shown) else { continue }
+                guard let path = written(shown.hasSuffix("/") ? String(shown.dropLast()) : shown) else { continue }
                 content.append(AttributedString(String(text[start..<token.startIndex]), attributes: attributes))
                 var piece = AttributedString(shown, attributes: attributes)
                 piece[Self.self] = path

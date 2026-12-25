@@ -51,6 +51,9 @@ final class ConsoleViewState {
     var isShowingListMenu = false
     var listMenuTitleFrame: CGRect? = nil
     var isStartingTerminal = false
+    var homeOverview: HomeOverviewEntry? = nil
+    @ObservationIgnored var homeOverviewPick: TerminalOverviewPick? = nil
+    @ObservationIgnored var homeOverviewOrigin: HomeOverviewEntry? = nil
     var detailBar = NavigationBarBand()
     var agentShowingChanges: ConsoleAgent.ID? = nil
     var leavingSection: ConsoleWorkspaceSection.ID? = nil
@@ -73,6 +76,8 @@ final class ConsoleViewState {
     var hostIssuesLastFailures: [Host.ID: TransportError] = [:]
     var manualReconnectInFlightHostIDs: Set<Host.ID> = []
     var filterPopoverTab: ConsoleTab? = nil
+    var filterAnchorFrame: CGRect? = nil
+    var filterAnchorItem: String? = nil
     var agentSearchText = ""
     var terminalSearchText = ""
     var isAgentSearchPresented = false
@@ -87,6 +92,7 @@ final class ConsoleViewState {
     var visitedTabs: Set<ConsoleTab> = []
     var hostsTabBadge: HostUpdatesSnapshot.Badge? = nil
 
+    @ObservationIgnored let listBarItems = BarItemLocator()
     @ObservationIgnored var isInBackground = false
     @ObservationIgnored var initialListTab: ConsoleTab? = nil
     @ObservationIgnored var lastPresentedSheetKind: ConsoleActiveSheet.Kind? = nil
@@ -127,6 +133,7 @@ struct ConsoleView: View {
     @State private var whatsNewResume = WhatsNewResumeAction()
     @SceneStorage("console.list-tab") var sceneListTab = ""
     @AppStorage("console.last-list-tab") var lastListTab: ConsoleTab = .agents
+    @AppStorage(ConsoleIPadLayoutMode.defaultsKey) var iPadLayoutMode = ConsoleIPadLayoutMode.sidebar
     @FocusState var focusedSearch: ConsoleTab?
     @Environment(\.horizontalSizeClass) var horizontalSizeClass
     @Environment(\.colorScheme) var colorScheme
@@ -439,7 +446,8 @@ struct ConsoleView: View {
                 reduceMotion: reduceMotion,
                 dynamicTypeSize: dynamicTypeSize,
                 supportsMultipleWindows: supportsMultipleWindows,
-                hasSceneRouting: sceneRouting != nil))
+                hasSceneRouting: sceneRouting != nil,
+                usesFullScreenPush: usesFullScreenPush))
     }
 
     func detailBuilderPass(scenePhase: ScenePhase) -> Int {
@@ -468,6 +476,9 @@ struct ConsoleView: View {
         let _ = whatsNewResume.perform = { resumeFromWhatsNew() }
         tabViewContent
             .modifier(ConsoleStatusBarHost(scheme: { terminalStatusBarColorScheme }))
+            .fullScreenCover(item: Bindable(ui).homeOverview, onDismiss: completeHomeOverview) { entry in
+                MainActorContent { homeOverview(from: entry) }
+            }
             .overlay(alignment: .top) {
                 ConsoleBannerOverlay(bannerStore: bannerStore) { target, requiresKnownAgent in
                     openNotificationTarget(target, requiresKnownAgent: requiresKnownAgent)
@@ -558,7 +569,11 @@ struct ConsoleView: View {
                 ConsoleListTabHost(
                     tab: .agents,
                     ui: ui,
-                    isActive: { usesSidebarNavigation ? currentTab.isList : currentTab == .agents },
+                    isActive: {
+                        usesSidebarNavigation
+                            ? (currentTab.isList || currentTab == .hosts || currentTab == .settings)
+                            : currentTab == .agents
+                    },
                     content: { splitView(for: usesSidebarNavigation ? shownListTab : .agents) })
             }
             Tab(value: ConsoleTab.terminals) {
@@ -618,6 +633,10 @@ struct ConsoleView: View {
             }
             .hidden(settingsUnderHosts)
         }
+        // Rebuild the tab bar controller when toggling iPad layout mode so
+        // switching from the visible floating top tab bar back to Sidebar
+        // never carries a stale top safe-area inset into NavigationSplitView.
+        .id(iPadLayoutMode)
         .onAppear {
             if ui.initialListTab == nil {
                 ui.initialListTab = ConsoleTab(rawValue: sceneListTab) ?? lastListTab
@@ -634,7 +653,10 @@ struct ConsoleView: View {
     }
 
     func handleUsesSidebarChanged(_ usesSidebar: Bool) {
-        guard usesSidebar else { return }
+        guard usesSidebar else {
+            rememberedSelections.removeAll()
+            return
+        }
         if isHostsTabSelected, isSettingsShownUnderHosts {
             hostsTabRequest = nil
             hostsTabGeneration += 1
@@ -683,7 +705,7 @@ struct ConsoleView: View {
                 isUsageTabSelected = tab == .usage
                 isGitHubTabSelected = tab == .github
                 guard tab.isList else { return }
-                if tab != leavingList, horizontalSizeClass == .regular {
+                if tab != leavingList, usesSplitColumns {
                     swapListSelection(from: leavingList, to: tab)
                 }
                 pinListTab(tab)
@@ -696,7 +718,10 @@ struct ConsoleView: View {
         Binding(
             get: {
                 let tab = currentTab
-                return usesSidebarNavigation && tab.isList ? .agents : tab
+                if usesSidebarNavigation, tab.isList || tab == .hosts || tab == .settings {
+                    return .agents
+                }
+                return tab
             },
             set: { tab in
                 guard !(usesSidebarNavigation && tab.isList) else { return }
@@ -704,9 +729,17 @@ struct ConsoleView: View {
             })
     }
 
-    var usesSidebarNavigation: Bool {
-        horizontalSizeClass == .regular && UIDevice.current.userInterfaceIdiom == .pad
+    var iPadLayoutPolicy: ConsoleIPadLayoutPolicy {
+        ConsoleIPadLayoutPolicy(
+            mode: iPadLayoutMode,
+            isRegularWidth: horizontalSizeClass == .regular,
+            isPad: UIDevice.current.userInterfaceIdiom == .pad)
     }
+
+    var usesSidebarNavigation: Bool { iPadLayoutPolicy.usesSidebarNavigation }
+    var usesFullScreenPush: Bool { iPadLayoutPolicy.usesFullScreenPush }
+    var pushesDetailOverList: Bool { iPadLayoutPolicy.pushesDetailOverList }
+    var usesSplitColumns: Bool { iPadLayoutPolicy.usesSplitColumns }
 
     var settingsUnderHosts: Bool { console.isUsageEnabled && console.isGitHubEnabled }
 
@@ -768,14 +801,14 @@ struct ConsoleView: View {
     func showAgentsList(parking parked: ParkedSelection?) {
         let shown = shownListTab
         guard shown != .agents else { return }
-        if horizontalSizeClass == .regular { rememberedSelections[shown] = parked }
+        if usesSplitColumns { rememberedSelections[shown] = parked }
         pinListTab(.agents)
     }
 
     func bringAgentForward(parking parked: ParkedSelection?) {
         let ownsPresentation = startAgentRequest != nil || isResumingConversation || isStartingTerminal
             || connectionDetailRequest != nil || isShowingHostIssues
-            || isShowingHostsSheet || isShowingSettingsSheet
+            || isShowingHostsSheet || isShowingSettingsSheet || ui.homeOverview != nil
         if isPresentingOverConsole, !ownsPresentation {
             if isHostsTabSelected {
                 hostsTabGeneration += 1
@@ -797,6 +830,7 @@ struct ConsoleView: View {
         isShowingHostsSheet = false
         pendingSettingsHost = nil
         isShowingSettingsSheet = false
+        ui.homeOverview = nil
     }
 
     var detailOnStage: ConsoleSelection? {
@@ -870,11 +904,11 @@ struct ConsoleView: View {
     var hidesTabBar: Bool {
         if usesSidebarNavigation { return true }
         if currentTab == .github { return gitHubShownSelection != nil }
-        return horizontalSizeClass == .compact && selectedItem.wrappedValue != nil
+        return pushesDetailOverList && selectedItem.wrappedValue != nil
     }
 
     func detailSurfaceEdges(for tab: ConsoleTab) -> Edge.Set {
-        !sidebarFloatsOverDetail && horizontalSizeClass == .regular
+        !sidebarFloatsOverDetail && usesSplitColumns
             && splitVisibility(for: tab).isSidebarVisible != false
             ? [.vertical, .trailing] : .all
     }
@@ -888,7 +922,7 @@ struct ConsoleView: View {
     }
 
     func detailShowsSidebarToggle(for tab: ConsoleTab) -> Bool {
-        horizontalSizeClass == .regular && splitVisibility(for: tab).isSidebarVisible == false
+        usesSplitColumns && splitVisibility(for: tab).isSidebarVisible == false
     }
 
     func compactColumn(for tab: ConsoleTab) -> Binding<NavigationSplitViewColumn> {
@@ -915,13 +949,41 @@ struct ConsoleView: View {
             })
     }
 
+    func fullScreenDetailPresented(for tab: ConsoleTab) -> Binding<Bool> {
+        Binding(
+            get: {
+                guard tab == currentTab, let shown = pickedDetail else { return false }
+                if let leaving = compactPop.leaving, leaving.tab == tab,
+                    leaving.detail == shown
+                {
+                    return false
+                }
+                return true
+            },
+            set: { presented in
+                if !presented, tab == currentTab, let shown = pickedDetail {
+                    let existing = compactPop.leaving
+                    let closingAgent = existing?.tab == tab && existing?.detail == shown
+                        ? existing?.closingAgent : nil
+                    compactPop.leaving = CompactPop.Leaving(
+                        tab: tab, detail: shown, closingAgent: closingAgent)
+                } else if presented {
+                    compactPop.leaving = nil
+                }
+            })
+    }
+
     func leaveDetail(in tab: ConsoleTab, closingAgent: ConsoleAgent? = nil) {
-        guard horizontalSizeClass == .compact, let shown = pickedDetail else {
+        guard pushesDetailOverList, let shown = pickedDetail else {
             clearSelection()
             return
         }
         compactPop.leaving = CompactPop.Leaving(
             tab: tab, detail: shown, closingAgent: closingAgent)
+        if reduceMotion, let origin = ui.homeOverviewOrigin {
+            ui.homeOverviewOrigin = nil
+            showHomeOverview(origin)
+        }
         let popped = detailDeparture.popToList(in: tab, animated: !reduceMotion) {
             detailColumnDidDisappear(in: tab)
         }
@@ -930,6 +992,22 @@ struct ConsoleView: View {
         } else {
             clearSelection()
         }
+    }
+
+    func detailWillDepart(alongside departure: UIViewControllerTransitionCoordinator, in window: UIWindow) {
+        guard let origin = ui.homeOverviewOrigin, ui.homeOverview == nil else { return }
+        ui.homeOverviewOrigin = nil
+        let isCovered = detailCrossfade.beginReturn(in: window, alongside: departure, fades: reduceMotion) {
+            ui.homeOverviewOrigin = origin
+            showHomeOverview(nil)
+        }
+        if isCovered { showHomeOverview(origin) }
+    }
+
+    private func showHomeOverview(_ entry: HomeOverviewEntry?) {
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { ui.homeOverview = entry }
     }
 
     func detailWillLeaveForList(in tab: ConsoleTab) {
@@ -945,10 +1023,11 @@ struct ConsoleView: View {
     }
 
     func detailColumnDidDisappear(in tab: ConsoleTab) {
+        ui.homeOverviewOrigin = nil
         let leaving = compactPop.leaving
         compactPop.leaving = nil
         guard let leaving, leaving.tab == tab, tab == currentTab,
-            leaving.detail == detailOnStage, horizontalSizeClass == .compact
+            leaving.detail == detailOnStage, pushesDetailOverList
         else { return }
         clearSelection()
     }
@@ -968,7 +1047,7 @@ struct ConsoleView: View {
                     isCovered: startAgentRequest != nil || isResumingConversation || isStartingTerminal
                         || connectionDetailRequest != nil || isShowingHostIssues
                         || isShowingHostsSheet || isShowingSettingsSheet
-                        || isPresentingOverConsole,
+                        || ui.homeOverview != nil || isPresentingOverConsole,
                     inputMode: inputMode.mode,
                     navigationAnchor: agentsListAnchor,
                     offersNewItem: offersNewItem(on: currentTab),
@@ -991,8 +1070,11 @@ struct ConsoleView: View {
             focusSearch: {
                 let tab: ConsoleTab = currentTab == .terminals ? .terminals : .agents
                 selectedTab.wrappedValue = tab
-                if horizontalSizeClass == .regular {
+                if usesSplitColumns {
                     splitVisibilities[tab, default: ConsoleSplitVisibilityState()].showSidebar()
+                } else if usesFullScreenPush, detailOnStage != nil {
+                    ui.homeOverviewOrigin = nil
+                    leaveDetail(in: tab)
                 }
                 if tab == .terminals {
                     isTerminalSearchPresented = true
@@ -1033,7 +1115,7 @@ struct ConsoleView: View {
 
     private func listSelection(showing shown: ConsoleSelection?) -> ConsoleSelection? {
         guard let shown else { return nil }
-        return horizontalSizeClass == .regular
+        return usesSplitColumns
             ? detailCores.listSelection(for: shown, console: console) : shown
     }
 
@@ -1047,11 +1129,15 @@ struct ConsoleView: View {
         case .leftBehind: break
         case nil: clearSelection()
         }
-        if selection != nil { detailDidOpenFromSidebar() }
+        guard selection != nil else { return }
+        ui.homeOverviewOrigin = nil
+        detailDidOpenFromSidebar()
     }
 
-    func detailDidOpenFromSidebar() {
-        withAnimation(reduceMotion ? nil : .snappy) {
+    func detailDidOpenFromSidebar(animated: Bool = true) {
+        var transaction = Transaction(animation: reduceMotion || !animated ? nil : .snappy)
+        transaction.disablesAnimations = !animated
+        withTransaction(transaction) {
             splitVisibilities[currentTab]?.selectionDidOpenDetail()
         }
     }
@@ -1062,7 +1148,7 @@ struct ConsoleView: View {
         if shownListTab == tab {
             selectTerminal(terminal)
             if bySidebar, currentTab == tab { detailDidOpenFromSidebar() }
-        } else if horizontalSizeClass == .regular, !terminal.isAgent {
+        } else if usesSplitColumns, !terminal.isAgent {
             rememberedSelections[tab] = .terminal(terminal)
         }
     }
@@ -1145,7 +1231,8 @@ struct ConsoleView: View {
     }
 
     var terminalOwnsTopEdge: Bool {
-        horizontalSizeClass != .regular
+        usesFullScreenPush
+            || horizontalSizeClass != .regular
             || UIDevice.current.userInterfaceIdiom != .pad
             || sidebarFloatsOverDetail
             || splitVisibility(for: currentTab).isSidebarVisible != true
@@ -1153,7 +1240,7 @@ struct ConsoleView: View {
     }
 
     func sidebarReveal(for tab: ConsoleTab) -> (@MainActor @Sendable () -> Void)? {
-        guard horizontalSizeClass == .regular else { return nil }
+        guard usesSplitColumns else { return nil }
         return { [ui, reduceMotion] in
             withAnimation(reduceMotion ? nil : .snappy) {
                 ui.splitVisibilities[tab, default: ConsoleSplitVisibilityState()]

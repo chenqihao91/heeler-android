@@ -163,23 +163,31 @@ extension HeelerBridge {
         let entries = usageEntries(core)
         let scope = usageScope(core, entries)
         let scoped = scope.map { id in entries.filter { $0.id == id } } ?? entries
+        // As iOS's AgentUsageDashboard: an offline Host's refresh does not
+        // hold the answer, only the connected ones do.
+        var connected: [AgentUsageHostEntry] = []
+        for entry in scoped {
+            if entry.isConnected {
+                connected.append(entry)
+            } else {
+                for store in entry.servers.map(\.store) {
+                    Task { await store.pullToRefresh() }
+                }
+            }
+        }
         await withDiscardingTaskGroup { group in
-            for entry in scoped {
-                if entry.isConnected {
-                    let active = entry.store
-                    let siblings = entry.servers.filter { $0.id != entry.recordID }.map(\.store)
-                    group.addTask {
-                        await active.pullToRefresh()
-                        let failed = await MainActor.run {
-                            if case .failed = active.state { return true }
-                            return active.refreshFailure != nil
-                        }
-                        guard failed else { return }
-                        for sibling in siblings { await sibling.pullToRefresh() }
+            for entry in connected {
+                let active = entry.store
+                let siblings = entry.servers.filter { $0.id != entry.recordID }.map(\.store)
+                group.addTask {
+                    await active.pullToRefresh()
+                    let failed = await MainActor.run {
+                        if case .failed = active.state { return true }
+                        return active.refreshFailure != nil
                     }
-                } else {
-                    for store in entry.servers.map(\.store) {
-                        group.addTask { await store.pullToRefresh() }
+                    guard failed else { return }
+                    await withDiscardingTaskGroup { siblingGroup in
+                        for sibling in siblings { siblingGroup.addTask { await sibling.pullToRefresh() } }
                     }
                 }
             }
