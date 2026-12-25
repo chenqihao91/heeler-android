@@ -364,8 +364,12 @@ data class TimelineRow(
     val id: String, val kind: String, val spacing: String, val parent: String?, val nested: Boolean, val muted: Boolean,
     val message: String?, val pending: PendingEcho?, val older: OlderState?, val turn: TurnHeader?, val group: ToolGroup?,
     /** What Copy and Select Text take; [selectsInPlace] rows select their text where they are. */
+    val swarm: SwarmLine? = null,
     val copyText: String? = null, val selectsInPlace: Boolean = false,
 )
+/** An Antigravity CLI Swarm's line in Chat: `started`, `finished` or `passed`, worded as iOS words it. */
+data class SwarmLine(val kind: String, val text: String)
+
 
 data class PendingEcho(val text: String, val state: String, val detail: String?)
 data class OlderState(val state: String, val message: String?)
@@ -389,6 +393,8 @@ data class Blocked(
     val content: List<CardPiece> = emptyList(), val choices: Choices? = null, val selectionTitle: String? = null,
     val entry: CardEntry? = null, val note: String? = null, val state: String = "ready", val ready: Boolean = true,
     val canStop: Boolean = true, val stopTitle: String? = null, val aside: BlockedOption? = null,
+    /** Open in Terminal: the answers wait on text in Claude Code's input box. */
+    val openTerminal: Boolean = false,
     val notice: String? = null, val answersHeld: Boolean = false, val form: QuestionFormSpec? = null,
 )
 
@@ -410,7 +416,11 @@ data class QuestionFormSpec(
     val skipsPageByPage: Boolean, val writesInWithSelection: Boolean,
 )
 
-data class FormQuestion(val header: String?, val text: String, val multiSelect: Boolean, val options: List<FormOption>, val hasPreviews: Boolean)
+data class FormQuestion(
+    val header: String?, val text: String, val multiSelect: Boolean, val options: List<FormOption>, val hasPreviews: Boolean,
+    /** A number field's range, under the question. */
+    val rangeHint: String? = null,
+)
 
 data class FormOption(val label: String, val detail: String?, val preview: String?)
 
@@ -795,14 +805,14 @@ object Parse {
         },
         note = b.str("note"), state = b.optString("state", "ready"), ready = b.optBoolean("ready", true),
         canStop = b.optBoolean("canStop", true), stopTitle = b.str("stopTitle"), aside = b.obj("aside")?.let(::option),
-        notice = b.str("notice"), answersHeld = b.optBoolean("answersHeld"),
+        notice = b.str("notice"), answersHeld = b.optBoolean("answersHeld"), openTerminal = b.optBoolean("openTerminal"),
         form = b.obj("form")?.let { f ->
             QuestionFormSpec(
                 questions = f.optJSONArray("questions").items { q ->
                     FormQuestion(
                         q.str("header"), q.optString("text"), q.optBoolean("multiSelect"),
                         q.optJSONArray("options").items { FormOption(it.optString("label"), it.str("detail"), it.str("preview")) },
-                        q.optBoolean("hasPreviews"),
+                        q.optBoolean("hasPreviews"), q.str("rangeHint"),
                     )
                 },
                 checked = ints(f.optJSONArray("checked")), typed = f.optJSONArray("typed").strings(),
@@ -867,6 +877,7 @@ object Parse {
                     )
                 },
                 copyText = r.str("copyText"),
+                swarm = r.obj("swarm")?.let { SwarmLine(it.optString("kind"), it.optString("text")) },
                 selectsInPlace = r.optBoolean("selectsInPlace"),
             )
         },

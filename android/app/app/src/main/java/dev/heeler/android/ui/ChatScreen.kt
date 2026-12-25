@@ -167,7 +167,7 @@ fun ChatSurface(
         if (chat != null) {
             val blocked = chat.blocked
             // The bridge refuses chat.send until the conversation is found.
-            if (blocked != null) BlockedCard(chat.chat, blocked, chrome) else Composer(chat.chat, ready = chat.phase == ChatPhase.FOLLOWING, chrome, composerFocus)
+            if (blocked != null) BlockedCard(chat.chat, blocked, chrome, onShowTerminal) else Composer(chat.chat, ready = chat.phase == ChatPhase.FOLLOWING, chrome, composerFocus)
         } else {
             ComposerCard(chrome = chrome) {}
         }

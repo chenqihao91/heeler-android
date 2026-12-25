@@ -99,6 +99,8 @@ extension HeelerBridge {
         /// Why the last answer did not go out, or what to do instead.
         var notice: String?
         var answersHeld = false
+        /// Open in Terminal: the answers wait on text in Claude Code's input box.
+        var openTerminal: Bool?
         var form: FormSnapshot?
 
         init(
@@ -141,7 +143,20 @@ extension HeelerBridge {
             }
             stopTitle = dialog.stopsFromCard || (dialog.canStop && store.progress == .unconfirmed)
                 ? (dialog.stopsFromCard ? dialog.stopTitle : String(localized: "Stop")) : nil
+            if dialog.answersHeldByDraft && dialog.program == .claude { openTerminal = true }
             choices = Self.choices(dialog)
+            // iOS's answer rows take the asked option's detail where the
+            // screen gives none, "Recommended" included; beside previews the
+            // asked one wins.
+            if let asked = Self.askedQuestion(card) {
+                let previews = choices?.style == "previews"
+                for index in options.indices where dialog.options[index].role == .answer {
+                    let label = DialogRowScanner.comparable(dialog.options[index].label)
+                    let detail = asked.options.firstIndex { DialogRowScanner.comparable($0.label) == label }
+                        .flatMap { asked.optionDetail(at: $0) }
+                    options[index].detail = previews ? detail ?? options[index].detail : options[index].detail ?? detail
+                }
+            }
             if dialog.isMultiSelect || choices?.style == "previews" { selectionTitle = Self.selectionTitle(dialog) }
             if choices?.style == "previews", let preview = Self.preview(card) {
                 content.append(.init(kind: "preview", text: preview))
@@ -249,13 +264,19 @@ extension HeelerBridge {
         private static func preview(_ card: BlockedCard) -> String? {
             let dialog = card.dialog
             guard let focused = dialog.options.first(where: { $0.isFocused && $0.role == .answer }) else { return nil }
-            let shown = DialogRowScanner.comparable(dialog.subject.question ?? dialog.title)
-            if let asked = card.request?.questions.first(where: { DialogRowScanner.comparable($0.text) == shown }) {
+            if let asked = askedQuestion(card) {
                 let label = DialogRowScanner.comparable(focused.label)
                 return asked.options.first { DialogRowScanner.comparable($0.label) == label }?.preview
             }
             let lines = dialog.subject.previewLines
             return lines.isEmpty ? nil : lines.joined(separator: "\n")
+        }
+
+        /// The question the page asks as the call spells it out, where the
+        /// transcript has the call (iOS's `askedQuestion`).
+        private static func askedQuestion(_ card: BlockedCard) -> ChatQuestion? {
+            let shown = DialogRowScanner.comparable(card.dialog.subject.question ?? card.dialog.title)
+            return card.request?.questions.first { DialogRowScanner.comparable($0.text) == shown }
         }
 
         private static func selectionTitle(_ dialog: BlockedDialog) -> String {
@@ -309,7 +330,7 @@ extension HeelerBridge {
         let ordinal: Int
         let number: Int?
         let label: String
-        let detail: String?
+        var detail: String?
         let role: String
         let focused: Bool
         var checked: Bool?
@@ -407,6 +428,8 @@ extension HeelerBridge {
         struct Question: Encodable {
             let header: String?
             let text: String
+            /// A Pi number field's range, under the question ("1–10").
+            let rangeHint: String?
             let multiSelect: Bool
             let options: [Option]
             let hasPreviews: Bool
@@ -422,12 +445,18 @@ extension HeelerBridge {
         init(form: QuestionForm, card: BlockedCard, store: BlockedCardStore) {
             questions = form.questions.map { question in
                 Question(
-                    header: question.header, text: question.text, multiSelect: question.isMultiSelect,
-                    options: question.options.map { Option(label: $0.label, detail: $0.detail, preview: $0.preview) },
+                    header: question.header, text: question.text, rangeHint: PiQuestionAnswer.rangeHint(for: question),
+                    multiSelect: question.isMultiSelect,
+                    options: question.options.indices.map {
+                        Option(
+                            label: question.options[$0].label, detail: question.optionDetail(at: $0),
+                            preview: question.options[$0].preview)
+                    },
                     hasPreviews: question.hasPreviews)
             }
+            // A card that answers as data starts with nothing checked, as iOS's.
             let shown = card.dialog.options.filter { $0.role == .answer }
-            checked = shown.indices.filter { card.dialog.focus.checked.contains(shown[$0].ordinal) }
+            checked = card.takesData ? [] : shown.indices.filter { card.dialog.focus.checked.contains(shown[$0].ordinal) }
             typed = form.questions.indices.map { store.typedAnswer(field: $0, on: card) }
             skipsPageByPage = form.skipsPageByPage
             writesInWithSelection = form.writesInWithSelection
