@@ -45,7 +45,7 @@ extension HeelerBridge {
         let updatePlugin = work.updatePlugin
         work.updatePlugin = { [weak console] host in
             let outcome = await updatePlugin(host)
-            await MainActor.run { console?.invalidateHostIntegrationCaches(for: host.id) }
+            await console?.invalidatePluginCacheNow(for: host.id)
             return outcome
         }
         let updateHelper: @MainActor @Sendable (Host, Bool, HostHelperReading?) async -> HostUpdatesStore.HelperOutcome = {

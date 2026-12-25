@@ -24,6 +24,7 @@ extension HeelerBridge {
                         .workspaces(filteredHostIDs: [hostID])
                         .first { $0.workspaceID == workspaceID }?
                         .directory
+                        .map { console.launchDirectory(ofWorkspace: workspaceID, asked: $0, on: hostID) }
                 },
                 remoteHome: { try await console.remoteHomeDirectory(on: $0) },
                 create: { destination, hostID in
