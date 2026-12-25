@@ -98,6 +98,7 @@ package struct ComposerImageAttachment: Identifiable, Equatable, Sendable {
         thumbnailCGImage: CGImage?,
         maximumThumbnailPixelSize: Int = 120
     ) -> Preview {
+        #if canImport(CoreGraphics)
         if let thumbnailCGImage {
             return Preview(
                 fileURL: prepared.fileURL,
@@ -106,6 +107,7 @@ package struct ComposerImageAttachment: Identifiable, Equatable, Sendable {
                 byteCount: prepared.byteCount,
                 thumbnail: HeelerPlatformImageFactory.make(cgImage: thumbnailCGImage))
         }
+        #endif
         return makePreview(
             from: prepared,
             maximumThumbnailPixelSize: maximumThumbnailPixelSize)

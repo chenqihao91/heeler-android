@@ -1,6 +1,8 @@
 import Foundation
 import Observation
+#if canImport(os)
 import os
+#endif
 import HeelerCore
 
 /// Owns one cross-media Composer staging workflow. Prepared local files belong
