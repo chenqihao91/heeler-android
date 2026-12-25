@@ -19,7 +19,7 @@ to the rewritten history).
 | HeelerSSH | builds for `aarch64-unknown-linux-android28`; runs on a phone (command line and inside an APK) |
 | HeelerExtensionCore, HeelerCore, HeelerChatCore, HeelerTransport | build for Android |
 | HeelerDomain | builds for Android; the whole core links into one JNI library with no undefined symbols (`-z defs`) |
-| HeelerKit's own tests | 7,055 run on Linux glibc aarch64 (`test-linux.sh`): the same 11 failures as macOS (SSH E2E tests that need an environment), 17 Apple-only tests left out with reasons |
+| HeelerKit's own tests | 7,537 run on Linux glibc aarch64 (`test-linux.sh`, after merging upstream at 869cd17f6): the same 11 failures as macOS (SSH E2E tests that need an environment), 17 Apple-only tests left out with reasons |
 | `@MainActor` work on Android | main-queue Looper hook in `CHeelerAndroid`; runs on the emulator (`smoke-bridge.sh`) |
 | Kotlin bridge (`HeelerAndroid`, `BRIDGE.md`) | hosts, console, terminals and chat over JSON and JNI; end to end on Linux against tmux, Herdr TUI and Herdr Core test hosts (`test-bridge.sh`) and through JNI on the emulator (`smoke-bridge.sh`) |
 | iOS app | builds for Simulator with the CI flags; `make check-invariants` and the other CI checks pass |
