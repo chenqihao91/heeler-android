@@ -119,13 +119,11 @@ struct TerminalListItem: Encodable {
         /// The shell screen offers Close Terminal.
         let closes: Bool
         /// The row's context menu (TerminalListView's `terminalRow`): its
-        /// section title, the folder New Terminal Here starts in and Copy
-        /// Path copies (where a Terminal can start there), Rename Tab's
-        /// starting name, and the list's close with its confirmation, whose
-        /// reach (workspace, tab or pane) names it.
+        /// section title, the folder Copy Path copies (where a Terminal can
+        /// start there), Rename Tab's starting name, and the list's close
+        /// with its confirmation, whose reach (workspace, tab or pane) names it.
         let menuTitle: String
         var cwd: String?
-        var newHere: Bool?
         var renameTab: BridgeAgentMenu.Rename?
         var close: Close?
 
@@ -146,10 +144,7 @@ struct TerminalListItem: Encodable {
             copyPaneId = capabilities.copiesPaneID ? capabilities.copyablePaneID(terminal.paneID) : nil
             closes = capabilities.closeTab
             menuTitle = "\(terminal.displayTabTitle) · \(terminal.workspaceLabel ?? String(localized: "Workspace")) · \(terminal.hostName)"
-            if capabilities.startsIn(terminal.cwd) {
-                cwd = terminal.cwd
-                newHere = capabilities.startsTerminals ? true : nil
-            }
+            if capabilities.startsIn(terminal.cwd) { cwd = terminal.cwd }
             if capabilities.renamesExistingTabs { renameTab = BridgeAgentMenu.Rename(value: terminal.tabLabel ?? "") }
             if capabilities.closeTab {
                 let scope = Self.closeScope(terminal, console)

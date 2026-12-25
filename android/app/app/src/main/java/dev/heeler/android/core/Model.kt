@@ -191,10 +191,9 @@ data class TerminalList(
 data class ShellRow(
     val hostId: String, val paneId: String, val title: String, val subtitle: String, val command: String?,
     val copyPaneId: String?, val closes: Boolean,
-    /** The row's context menu: its title, Copy Path's folder, New Terminal Here, Rename Tab, and the list's close. */
+    /** The row's context menu: its title, Copy Path's folder, Rename Tab, and the list's close. */
     val menuTitle: String = "",
     val cwd: String? = null,
-    val newHere: Boolean = false,
     val renameTab: RenameOffer? = null,
     val close: CloseOffer? = null,
 )
@@ -364,12 +363,12 @@ data class TimelineRow(
     val id: String, val kind: String, val spacing: String, val parent: String?, val nested: Boolean, val muted: Boolean,
     val message: String?, val pending: PendingEcho?, val older: OlderState?, val turn: TurnHeader?, val group: ToolGroup?,
     /** What Copy and Select Text take; [selectsInPlace] rows select their text where they are. */
-    val swarm: SwarmLine? = null,
     val copyText: String? = null, val selectsInPlace: Boolean = false,
+    val swarm: SwarmLine? = null,
 )
+
 /** An Antigravity CLI Swarm's line in Chat: `started`, `finished` or `passed`, worded as iOS words it. */
 data class SwarmLine(val kind: String, val text: String)
-
 
 data class PendingEcho(val text: String, val state: String, val detail: String?)
 data class OlderState(val state: String, val message: String?)
@@ -393,9 +392,9 @@ data class Blocked(
     val content: List<CardPiece> = emptyList(), val choices: Choices? = null, val selectionTitle: String? = null,
     val entry: CardEntry? = null, val note: String? = null, val state: String = "ready", val ready: Boolean = true,
     val canStop: Boolean = true, val stopTitle: String? = null, val aside: BlockedOption? = null,
+    val notice: String? = null, val answersHeld: Boolean = false, val form: QuestionFormSpec? = null,
     /** Open in Terminal: the answers wait on text in Claude Code's input box. */
     val openTerminal: Boolean = false,
-    val notice: String? = null, val answersHeld: Boolean = false, val form: QuestionFormSpec? = null,
 )
 
 data class CardPiece(
@@ -666,7 +665,7 @@ object Parse {
                     ShellRow(
                         hostId, it.optString("paneId"), it.optString("title"), it.optString("subtitle"), it.str("command"),
                         it.str("copyPaneId"), it.optBoolean("closes"),
-                        menuTitle = it.optString("menuTitle"), cwd = it.str("cwd"), newHere = it.optBoolean("newHere"),
+                        menuTitle = it.optString("menuTitle"), cwd = it.str("cwd"),
                         renameTab = rename(it.obj("renameTab")),
                         close = it.obj("close")?.let { c -> CloseOffer(c.optString("title"), c.optString("question"), c.optString("message")) },
                     )
@@ -877,8 +876,8 @@ object Parse {
                     )
                 },
                 copyText = r.str("copyText"),
-                swarm = r.obj("swarm")?.let { SwarmLine(it.optString("kind"), it.optString("text")) },
                 selectsInPlace = r.optBoolean("selectsInPlace"),
+                swarm = r.obj("swarm")?.let { SwarmLine(it.optString("kind"), it.optString("text")) },
             )
         },
         missingOutputText = o.optString("missingOutputText"),

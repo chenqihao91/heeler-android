@@ -62,6 +62,14 @@ fun copyText(context: Context, label: String, text: String) {
     context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(label, text))
 }
 
+/** A menu's Copy Pane ID: a long id keeps its start and end around an ellipsis, on one line (CopyPaneIDButton). */
+fun copyPaneIdItem(context: Context, id: String): MenuItem {
+    val limit = 20
+    val kept = limit - 1
+    val shown = if (id.length <= limit) id else id.take(kept / 2) + "…" + id.takeLast(kept - kept / 2)
+    return MenuItem("Copy Pane ID", Glyphs.Number, subtitle = shown) { copyText(context, "Pane ID", id) }
+}
+
 /** A copy action whose title reads "Copied" for a moment after it ran. */
 @Composable
 fun rememberCopyAction(text: String): Pair<Boolean, () -> Unit> {

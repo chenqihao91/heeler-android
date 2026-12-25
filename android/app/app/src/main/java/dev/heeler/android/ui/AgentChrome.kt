@@ -228,7 +228,7 @@ fun AgentSwitcherRow(hostId: String, paneId: String, onSwitch: (SwitcherChip) ->
                         sections = listOf(
                             MenuSection(
                                 listOf(
-                                    MenuItem(if (chip.pinned) "Unpin" else "Pin", if (chip.pinned) Glyphs.PinSlash else Glyphs.Pin) {
+                                    MenuItem(if (chip.pinned) "Unpin Agent" else "Pin Agent", if (chip.pinned) Glyphs.PinSlash else Glyphs.Pin) {
                                         AppState.send("agent.pin", JSONObject().put("hostId", chip.hostId).put("paneId", chip.paneId))
                                     },
                                 ),
@@ -368,11 +368,12 @@ fun AgentMoreMenu(agent: Agent, host: AgentMenuHost, anchor: @Composable (open: 
         IosMenu(
             expanded, { expanded = false },
             listOf(
-                MenuSection(listOf(MenuItem("Back to Console", Glyphs.ChevronLeft, onClick = host.onBack))),
+                // One group, as iOS's since the menu fits on one screen again.
                 MenuSection(
                     listOfNotNull(
+                        MenuItem("Back to Console", Glyphs.ChevronLeft, onClick = host.onBack),
                         menu.renameTab?.let { MenuItem("Rename Tab", Glyphs.RectangleAndPencilAndEllipsis) { actions.rename("tab", "Rename Tab", it) } },
-                        menu.copyPaneId?.let { id -> MenuItem("Copy Pane ID", Glyphs.Number, subtitle = id) { copyText(context, "Pane ID", id) } },
+                        menu.copyPaneId?.let { id -> copyPaneIdItem(context, id) },
                         Submenu(
                             "Agent", Glyphs.EllipsisCircle,
                             listOf(
@@ -386,10 +387,6 @@ fun AgentMoreMenu(agent: Agent, host: AgentMenuHost, anchor: @Composable (open: 
                                 ),
                             ),
                         ).takeIf { menu.newAgent || menu.renameAgent != null || menu.renameWorkspace != null || menu.close != null },
-                    ),
-                ),
-                MenuSection(
-                    listOf(
                         if (host.headerExpanded) MenuItem("Collapse", Glyphs.MenubarArrowUpRectangle, onClick = host.onToggleHeader)
                         else MenuItem("Expand", Glyphs.InsetFilledTopthirdRectangle, onClick = host.onToggleHeader),
                     ),
@@ -401,9 +398,9 @@ fun AgentMoreMenu(agent: Agent, host: AgentMenuHost, anchor: @Composable (open: 
 }
 
 /**
- * An agent's row on the Agents list with iOS's swipes (Pin on the leading
- * edge, Close on the trailing) and context menu (Pin, Rename, New Agent,
- * Rename Tab, Copy Pane ID, Close).
+ * An agent's row on the Agents list with iOS's swipes (Pin Agent on the
+ * leading edge, Close on the trailing) and context menu (Pin Agent, Rename,
+ * New Agent, Rename Tab, Copy Pane ID, Close).
  */
 @Composable
 fun AgentListRow(agent: Agent, background: Color, onOpen: () -> Unit, onNewAgent: () -> Unit, content: @Composable () -> Unit) {
@@ -417,7 +414,7 @@ fun AgentListRow(agent: Agent, background: Color, onOpen: () -> Unit, onNewAgent
         background = background,
         onClick = onOpen,
         leading = listOf(
-            SwipeAction(if (pinned) "Unpin" else "Pin", if (pinned) Glyphs.PinSlashFill else Glyphs.PinFill, ios.orange) {
+            SwipeAction(if (pinned) "Unpin Agent" else "Pin Agent", if (pinned) Glyphs.PinSlashFill else Glyphs.PinFill, ios.orange) {
                 actions.togglePin(afterSwipe = true)
             },
         ),
@@ -425,11 +422,11 @@ fun AgentListRow(agent: Agent, background: Color, onOpen: () -> Unit, onNewAgent
         menu = listOf(
             MenuSection(
                 listOfNotNull(
-                    MenuItem(if (pinned) "Unpin" else "Pin", if (pinned) Glyphs.PinSlash else Glyphs.Pin) { actions.togglePin() },
+                    MenuItem(if (pinned) "Unpin Agent" else "Pin Agent", if (pinned) Glyphs.PinSlash else Glyphs.Pin) { actions.togglePin() },
                     menu.renameAgent?.let { MenuItem("Rename", Glyphs.Pencil) { actions.rename("agent", "Rename Agent", it) } },
                     MenuItem("New Agent", Glyphs.Plus, onClick = onNewAgent).takeIf { menu.newAgent },
                     menu.renameTab?.let { MenuItem("Rename Tab", Glyphs.RectangleAndPencilAndEllipsis) { actions.rename("tab", "Rename Tab", it) } },
-                    menu.copyPaneId?.let { id -> MenuItem("Copy Pane ID", Glyphs.Number, subtitle = id) { copyText(context, "Pane ID", id) } },
+                    menu.copyPaneId?.let { id -> copyPaneIdItem(context, id) },
                 ),
             ),
             MenuSection(listOfNotNull(menu.close?.let { MenuItem(it, Glyphs.Trash, destructive = true) { actions.close(confirmed = false) } })),

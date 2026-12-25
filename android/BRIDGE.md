@@ -484,6 +484,8 @@ The Terminals list as iOS draws it, in order:
                            "copyPaneId": "%1", "closes": true}]}]}
 ```
 
+`modes` leaves out iOS's All Terminals, which has no Android screen yet.
+
 - `workspace` items are a header (`title`, then `detail` in a quieter color:
   the Host By Workspace, and the shell count while `collapsed`; `running`,
   "2 running", while folded) over a card of `terminals` that ends in New
@@ -496,9 +498,8 @@ The Terminals list as iOS draws it, in order:
 - Each terminal row carries what its screen's menu offers: `copyPaneId`
   and `closes` (Close Terminal). For the row's context menu and swipe, as
   iOS's: `menuTitle` ("bash · main · Studio Mac"), `cwd` (the folder Copy
-  Path copies, present where a Terminal can start there) with `newHere` (New
-  Terminal Here: `terminal.new` with the row's workspace and `cwd`),
-  `renameTab` (`{"value"}`, `terminal.renameTab`), and `close`
+  Path copies, present where a Terminal can start there), `renameTab`
+  (`{"value"}`, `terminal.renameTab`), and `close`
   (`{"title": "Close Tab", "question": "Close Tab?", "message"}`, then
   `terminal.closeRow`).
 
